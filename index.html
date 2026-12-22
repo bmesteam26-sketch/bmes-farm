@@ -490,6 +490,14 @@ h3.sub{margin:20px 0 8px;font-size:16px}
 .ratecard img{border-radius:0 !important}
 .portal .oline{grid-template-columns:1fr 100px}
 
+.pktable{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#fff}
+.pkh,.pkr{display:grid;grid-template-columns:minmax(0,1.6fr) repeat(3,minmax(0,1fr));gap:6px;padding:10px 12px;align-items:center}
+.pkh{background:var(--navy);color:#fff;font-size:12px;font-weight:700}
+.pkr{border-top:1px solid var(--line-2);font-variant-numeric:tabular-nums}
+.pkr span:not(:first-child),.pkh span:not(:first-child){text-align:right}
+.pkr small{display:block;color:var(--muted);font-size:11.5px}
+.pkr .pk{font-weight:800;color:var(--bad)}.pkr .ok{color:var(--good);font-weight:800}
+
 </style>
 </head>
 <body>
@@ -542,7 +550,9 @@ var TABLES = {
   Shops: ['id','name','branch','contact','phone','email','address','terms','active','notes','createdAt','updatedAt'],
   Products: ['id','name','unit','size','crop','price','active','createdAt','updatedAt'],
   Prices: ['id','shopId','productId','price','updatedAt'],
-  Deliveries: ['id','number','date','shopId','shop','branch','orderNo','items','total','status','dueDate','deliveredAt','receivedBy','signature','notes','createdAt','updatedAt','rating','ratingComment','ratedAt','source'],
+  Deliveries: ['id','number','date','shopId','shop','branch','orderNo','items','total','status','dueDate','deliveredAt','receivedBy','signature','notes','createdAt','updatedAt','rating','ratingComment','ratedAt','source','standingId'],
+  CreditNotes: ['id','number','date','shopId','shop','branch','deliveryId','invoiceNo','items','total','reason','restock','notes','createdAt','updatedAt'],
+  Standing: ['id','shopId','shop','days','items','active','notes','booked','createdAt','updatedAt'],
   Payments: ['id','date','shopId','shop','amount','method','reference','notes','createdAt','updatedAt'],
   Harvests: ['id','date','productId','product','kind','qty','field','notes','createdAt','updatedAt'],
   Expenses: ['id','date','category','crop','description','supplier','amount','method','notes','createdAt','updatedAt'],
@@ -564,6 +574,8 @@ var DEFAULT_SETTINGS = {
   bankBranch: '281267',
   termsDays: '14',
   nextNo: '1',
+  nextCreditNo: '1',
+  repeatDaysAhead: '7',
   units: 'bag\npocket\nhead\nbunch',
   crops: 'Cabbage\nSpinach\nRape\nTomatoes\nOnions\nPotatoes\nCarrots\nButternut\nGreen pepper',
   expenseCategories: 'Seed and seedlings\nFertiliser\nSprays and chemicals\nDiesel and fuel\nWages\nWater and electricity\nPackaging (bags, pockets)\nTransport and deliveries\nEquipment and repairs\nOther',
@@ -719,10 +731,13 @@ function allData(S){
     Deliveries: rows(S, 'Deliveries', ['total']).map(function(d){ d.items = parseItems(d.items); return d; }),
     Payments: rows(S, 'Payments', ['amount']),
     Harvests: rows(S, 'Harvests', ['qty']),
-    Expenses: rows(S, 'Expenses', ['amount'])
+    Expenses: rows(S, 'Expenses', ['amount']),
+    CreditNotes: rows(S, 'CreditNotes', ['total']).map(function(c){ c.items = parseItems(c.items); return c; }),
+    Standing: rows(S, 'Standing').map(function(o){ o.items = parseItems(o.items); delete o.booked; return o; })
   };
 }
 function bootstrap(me, S){
+  try { bookRepeats(S, S.clock().today, false); } catch(e){}
   var settings = readSettings(S);
   return { me: me, settings: settings, data: allData(S), today: S.clock().today, portals: portalList(S) };
 }
@@ -734,18 +749,27 @@ function ledger(data, today){
   var shopOf = function(id){ return byShop[id] || (byShop[id] = { billed: 0, paid: 0, balance: 0, overdue: 0, unpaid: 0, lastDelivery: '', lastPayment: '' }); };
   data.Payments.forEach(function(p){ var s = shopOf(p.shopId); s.paid = r2(s.paid + num(p.amount)); if(p.date > s.lastPayment) s.lastPayment = p.date; });
   var pool = {}; Object.keys(byShop).forEach(function(k){ pool[k] = byShop[k].paid; });
+  // credit notes: taken off their own invoice first; any left over (or with no invoice) counts like a payment
+  var direct = {};
+  (data.CreditNotes || []).forEach(function(c){
+    var s = shopOf(c.shopId); s.credited = r2((s.credited || 0) + num(c.total));
+    if(c.deliveryId) direct[c.deliveryId] = r2((direct[c.deliveryId] || 0) + num(c.total));
+    else pool[c.shopId] = r2((pool[c.shopId] || 0) + num(c.total));
+  });
   data.Deliveries.filter(function(d){ return d.status === 'Delivered'; })
     .sort(function(a, b){ return String(a.date).localeCompare(String(b.date)) || String(a.number).localeCompare(String(b.number)); })
     .forEach(function(d){
-      var s = shopOf(d.shopId), t = num(d.total), left = pool[d.shopId] || 0, used = Math.min(left, t);
+      var s = shopOf(d.shopId), tot = num(d.total), dc = direct[d.id] || 0, cr = Math.min(dc, tot);
+      if(dc > cr) pool[d.shopId] = r2((pool[d.shopId] || 0) + dc - cr);   // a credit bigger than its invoice helps the next ones
+      var t = r2(tot - cr), left = pool[d.shopId] || 0, used = Math.min(left, t);
       pool[d.shopId] = r2(left - used);
-      s.billed = r2(s.billed + t);
+      s.billed = r2(s.billed + num(d.total));
       if(d.date > s.lastDelivery) s.lastDelivery = d.date;
       var bal = r2(t - used), late = d.dueDate && today > d.dueDate && bal > 0.005;
-      out[d.id] = { paid: r2(used), balance: bal, payStatus: bal <= 0.005 ? 'Paid' : used > 0.005 ? 'Part paid' : 'Unpaid', overdue: !!late, daysLate: late ? dayDiff(d.dueDate, today) : 0 };
+      out[d.id] = { paid: r2(used), credited: r2(cr), balance: bal, payStatus: bal <= 0.005 ? 'Paid' : used > 0.005 ? 'Part paid' : 'Unpaid', overdue: !!late, daysLate: late ? dayDiff(d.dueDate, today) : 0 };
       if(bal > 0.005){ s.unpaid++; if(late) s.overdue = r2(s.overdue + bal); }
     });
-  Object.keys(byShop).forEach(function(k){ var s = byShop[k]; s.balance = r2(s.billed - s.paid); });
+  Object.keys(byShop).forEach(function(k){ var s = byShop[k]; s.balance = r2(s.billed - s.paid - (s.credited || 0)); });
   return { deliveries: out, shops: byShop };
 }
 
@@ -759,6 +783,7 @@ function stockLevels(data){
     if(d.status === 'Cancelled') return;
     (d.items || []).forEach(function(it){ if(!it.productId) return; var s = of(it.productId); if(d.status === 'Delivered') s.delivered += num(it.qty); else s.ordered += num(it.ordered || it.qty); });
   });
+  (data.CreditNotes || []).forEach(function(c){ if(c.restock === 'yes') (c.items || []).forEach(function(it){ if(it.productId) of(it.productId).delivered -= num(it.qty); }); });
   Object.keys(st).forEach(function(k){ var s = st[k]; s.inStock = r2(s.harvested - s.lost - s.delivered); });
   return st;
 }
@@ -773,6 +798,13 @@ function cropProfit(data, from, to){
     (d.items || []).forEach(function(it){
       var p = prod[it.productId] || {}, name = it.extra ? 'Other income (fees and extras)' : (str(p.crop || it.crop || p.name || it.name) || 'Other'), x = c(name);
       x.sales = r2(x.sales + num(it.qty) * num(it.price));
+    });
+  });
+  (data.CreditNotes || []).forEach(function(cn){
+    if(cn.date < from || cn.date > to) return;
+    (cn.items || []).forEach(function(it){
+      var p = prod[it.productId] || {}, name = it.productId ? (str(p.crop || it.crop || p.name || it.name) || 'Other') : 'Other income (fees and extras)', x = c(name);
+      x.sales = r2(x.sales - num(it.qty) * num(it.price)); x.returned = r2((x.returned || 0) + num(it.qty) * num(it.price));
     });
   });
   data.Expenses.forEach(function(e){
@@ -871,7 +903,7 @@ function saveDelivery(req, me, S){
     var rec = { id: ex ? ex.id : S.uuid(), number: number, date: date, shopId: shop.id, shop: shop.name, branch: shop.branch, orderNo: str(r.orderNo, 60),
       items: JSON.stringify(items), total: String(total), status: status, dueDate: status === 'Delivered' ? addDaysISO(date, terms) : '',
       deliveredAt: deliveredAt, receivedBy: status === 'Delivered' ? str(r.receivedBy || (req.signature && req.signature.name), 120) : '', signature: status === 'Delivered' ? sig : '',
-      notes: str(r.notes, 1000), rating: ex ? ex.rating : '', ratingComment: ex ? ex.ratingComment : '', ratedAt: ex ? ex.ratedAt : '', source: ex ? ex.source : str(r.source, 20) };
+      notes: str(r.notes, 1000), rating: ex ? ex.rating : '', ratingComment: ex ? ex.ratingComment : '', ratedAt: ex ? ex.ratedAt : '', source: ex ? ex.source : str(r.source, 20), standingId: ex ? str(ex.standingId) : '' };
     upsert(S, 'Deliveries', stamp(rec, ex, S), ex);
     var out = {}; for(var k in rec) out[k] = rec[k]; out.items = items; return out;
   });
@@ -913,8 +945,9 @@ function saveExpense(req, me, S){
 
 function deleteRecord(req, me, S){
   var t = str(req.table), id = str(req.id);
-  if(['Shops','Products','Deliveries','Payments','Harvests','Expenses'].indexOf(t) < 0) throw UserError('That cannot be deleted.');
+  if(['Shops','Products','Deliveries','Payments','Harvests','Expenses','CreditNotes','Standing'].indexOf(t) < 0) throw UserError('That cannot be deleted.');
   var ex = findById(S, t, id); if(!ex) return { id: id };
+  if(t === 'Deliveries' && S.read('CreditNotes').some(function(c){ return c.deliveryId === id; })) throw UserError('This invoice has a credit note. Delete the credit note first.');
   if(t === 'Shops' && (S.read('Deliveries').some(function(d){ return d.shopId === id; }) || S.read('Payments').some(function(p){ return p.shopId === id; })))
     throw UserError('This shop has orders or payments, so it can\'t be deleted. Switch it off instead (Status: Not buying now).');
   if(t === 'Products' && (S.read('Deliveries').some(function(d){ return parseItems(d.items).some(function(it){ return it.productId === id; }); }) || S.read('Harvests').some(function(h){ return h.productId === id; })))
@@ -952,8 +985,8 @@ var EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 function emailList(s){ return str(s, 2000).split(/[,;\s]+/).filter(Boolean); }
 function sendEmail(req, me, S){
   var kind = str(req.kind);
-  if(['delivery','invoice','statement'].indexOf(kind) < 0) throw UserError('That cannot be emailed.');
-  var doc = kind === 'statement' ? null : findById(S, 'Deliveries', req.id);
+  if(['delivery','invoice','statement','credit'].indexOf(kind) < 0) throw UserError('That cannot be emailed.');
+  var doc = kind === 'statement' ? null : findById(S, kind === 'credit' ? 'CreditNotes' : 'Deliveries', req.id);
   if(kind !== 'statement' && !doc) throw UserError('That order no longer exists. Refresh and try again.');
   var shop = findById(S, 'Shops', doc ? doc.shopId : req.shopId);
   var to = emailList(req.to), cc = emailList(req.cc);
@@ -1048,6 +1081,7 @@ function portalView(req, S){
   return ok({
     shop: { id: shop.id, name: shop.name, branch: shop.branch, address: shop.address, terms: shop.terms },
     company: { farmName: s.farmName, address: s.address, phone: s.phone, email: s.email, bankName: s.bankName, bankAccountName: s.bankAccountName, bankAccountNo: s.bankAccountNo, bankBranch: s.bankBranch, termsDays: s.termsDays },
+    creditNotes: plain(S.read('CreditNotes').filter(function(c){ return c.shopId === shop.id; }), ['total']).map(function(c){ c.items = parseItems(c.items); delete c.notes; return c; }),
     deliveries: dels, payments: plain(S.read('Payments').filter(function(p){ return p.shopId === shop.id; }), ['amount']).map(function(p){ return { id: p.id, date: p.date, amount: p.amount, method: p.method, reference: p.reference, shopId: p.shopId }; }),
     products: products, prices: prices, orders: s.portalOrders !== 'no', today: S.clock().today,
     rateTokens: dels.filter(function(d){ return d.status === 'Delivered'; }).reduce(function(o, d){ o[d.id] = rateToken(S, d.id); return o; }, {})
@@ -1072,8 +1106,90 @@ function portalOrder(req, S){
   return ok({ number: rec.number, total: rec.total });
 }
 
+// ---------- credit notes: produce a shop sent back or refused ----------
+function saveCreditNote(req, me, S){
+  var r = req.record || {}, ex = r.id ? findById(S, 'CreditNotes', r.id) : null;
+  if(r.id && !ex) throw UserError('That credit note no longer exists.');
+  var d = r.deliveryId ? findById(S, 'Deliveries', r.deliveryId) : null;
+  if(r.deliveryId && (!d || d.status !== 'Delivered')) throw UserError('A credit note needs a delivered invoice.');
+  var shop = findById(S, 'Shops', d ? d.shopId : r.shopId);
+  if(!shop) throw UserError('Choose the shop.');
+  var lines = d ? parseItems(d.items) : [];
+  var items = (Array.isArray(r.items) ? r.items : []).map(function(it, i){
+    var q = r2(Math.max(0, num(it.qty))); if(!(q > 0)) return null;
+    var src = d ? lines.filter(function(l){ return (it.productId ? l.productId === it.productId : l.name === it.name); })[0] : null;
+    if(d && !src) return null;
+    if(src && q > num(src.qty) + 0.0001) throw UserError('You can\'t credit more ' + src.name + ' than was delivered (' + src.qty + ').');
+    var nm = src ? src.name : str(it.name, 120); if(!nm) return null;
+    return { productId: src ? src.productId : '', name: nm, unit: src ? src.unit : str(it.unit, 30), size: src ? src.size : '', qty: q, price: r2(Math.max(0, num(it.price === '' || it.price == null ? (src ? src.price : 0) : it.price))) };
+  }).filter(Boolean);
+  if(!items.length) throw UserError('Type how many came back of at least one item.');
+  var total = r2(items.reduce(function(t, it){ return t + it.qty * it.price; }, 0));
+  return S.lock(function(){
+    var number = ex ? ex.number : '';
+    if(!number){
+      var n = Math.max(1, Math.round(num(readSettings(S).nextCreditNo)));
+      S.read('CreditNotes').forEach(function(c){ var m = /(\d+)$/.exec(c.number || ''); if(m && Number(m[1]) >= n) n = Number(m[1]) + 1; });
+      number = 'CN-' + pad4(n); writeSetting(S, 'nextCreditNo', String(n + 1));
+    }
+    var rec = { id: ex ? ex.id : S.uuid(), number: number, date: needDate(r.date, 'The credit note'), shopId: shop.id, shop: shop.name, branch: shop.branch,
+      deliveryId: d ? d.id : '', invoiceNo: d ? d.number : '', items: JSON.stringify(items), total: String(total), reason: str(r.reason, 300),
+      restock: r.restock === 'yes' ? 'yes' : 'no', notes: str(r.notes, 500) };
+    upsert(S, 'CreditNotes', stamp(rec, ex, S), ex);
+    var out = {}; for(var k in rec) out[k] = rec[k]; out.items = items; return out;
+  });
+}
+
+// ---------- repeat orders: the same order every week on set days ----------
+function saveStanding(req, me, S){
+  var r = req.record || {}, ex = r.id ? findById(S, 'Standing', r.id) : null;
+  if(r.id && !ex) throw UserError('That repeat order no longer exists.');
+  var shop = findById(S, 'Shops', r.shopId);
+  if(!shop) throw UserError('Choose the shop.');
+  var days = (Array.isArray(r.days) ? r.days : str(r.days).split(',')).map(function(x){ return Math.round(num(x)); }).filter(function(x, i, a){ return x >= 0 && x <= 6 && a.indexOf(x) === i; }).sort();
+  if(!days.length) throw UserError('Pick at least one day of the week.');
+  var prods = {}; S.read('Products').forEach(function(p){ prods[p.id] = p; });
+  var items = (Array.isArray(r.items) ? r.items : []).map(function(it){ var q = r2(Math.max(0, num(it.qty))); return prods[str(it.productId)] && q > 0 ? { productId: str(it.productId), qty: q } : null; }).filter(Boolean);
+  if(!items.length) throw UserError('Type how many of at least one product.');
+  var rec = { id: ex ? ex.id : S.uuid(), shopId: shop.id, shop: shop.name + (shop.branch ? ' ' + shop.branch : ''), days: days.join(','), items: JSON.stringify(items),
+    active: r.active === 'no' ? 'no' : 'yes', notes: str(r.notes, 500), booked: ex ? ex.booked : '[]' };
+  S.lock(function(){ upsert(S, 'Standing', stamp(rec, ex, S), ex); });
+  bookRepeats(S, S.clock().today, true);
+  var out = {}; for(var k in rec) out[k] = rec[k]; out.items = items; delete out.booked; return out;
+}
+// books every repeat order due in the next few days, once per date (a cancelled or deleted one is not booked again)
+function bookRepeats(S, today, force){
+  if(!force && S.getProp('lastRepeat') === today) return [];
+  var made = [];
+  S.lock(function(){
+    var s = readSettings(S), ahead = Math.max(1, Math.min(21, Math.round(num(s.repeatDaysAhead) || 7)));
+    var prods = {}; S.read('Products').forEach(function(p){ prods[p.id] = p; });
+    var own = {}; S.read('Prices').forEach(function(p){ own[p.shopId + '|' + p.productId] = num(p.price); });
+    S.read('Standing').filter(function(o){ return o.active !== 'no'; }).forEach(function(o){
+      var shop = findById(S, 'Shops', o.shopId); if(!shop || shop.active === 'no') return;
+      var days = str(o.days).split(',').map(Number), booked; try { booked = JSON.parse(o.booked || '[]'); } catch(e){ booked = []; }
+      var changed = false;
+      for(var i = 0; i < ahead; i++){
+        var date = addDaysISO(today, i), wd = new Date(date + 'T12:00:00Z').getUTCDay();
+        if(days.indexOf(wd) < 0 || booked.indexOf(date) >= 0) continue;
+        var items = parseItems(o.items).filter(function(it){ return prods[it.productId] && prods[it.productId].active !== 'no'; }).map(function(it){
+          var k = shop.id + '|' + it.productId; return { productId: it.productId, ordered: it.qty, price: own.hasOwnProperty(k) ? own[k] : num(prods[it.productId].price) };
+        });
+        booked.push(date); changed = true;
+        if(!items.length) continue;
+        var rec = saveDelivery({ record: { shopId: shop.id, date: date, status: 'Ordered', notes: o.notes, items: items, source: 'repeat' } }, null, S);
+        var row = findById(S, 'Deliveries', rec.id), u = {}; TABLES.Deliveries.forEach(function(h){ u[h] = row[h]; }); u.standingId = o.id; S.update('Deliveries', 'id', rec.id, u);
+        made.push({ date: date, shop: o.shop, number: rec.number });
+      }
+      if(changed){ var keep = booked.filter(function(x){ return x >= addDaysISO(today, -30); }); var u2 = {}; TABLES.Standing.forEach(function(h){ u2[h] = o[h]; }); u2.booked = JSON.stringify(keep); S.update('Standing', 'id', o.id, u2); }
+    });
+    S.setProp('lastRepeat', today);
+  });
+  return made;
+}
+
 var WRITE_ACTIONS = { saveShop: saveShop, saveProduct: saveProduct, savePrices: savePrices, saveDelivery: saveDelivery, savePayment: savePayment,
-  saveHarvest: saveHarvest, saveExpense: saveExpense, deleteRecord: deleteRecord, saveSettings: saveSettings, sendEmail: sendEmail };
+  saveHarvest: saveHarvest, saveExpense: saveExpense, saveCreditNote: saveCreditNote, saveStanding: saveStanding, deleteRecord: deleteRecord, saveSettings: saveSettings, sendEmail: sendEmail };
 
 function handle(req, S){
   try {
@@ -1205,6 +1321,7 @@ async function busy(btn, label, fn){
 
 // ---------- icons ----------
 const ICONS = {
+  list:'<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
   star:'<path d="M12 3l2.8 5.8 6.2.9-4.5 4.4 1.1 6.2L12 17.4 6.4 20.3l1.1-6.2L3 9.7l6.2-.9z"/>',
   link:'<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
   truck:'<path d="M2 6h11v10H2zM13 9h4.5L21 12.5V16h-8z"/><circle cx="6" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/>',
@@ -1244,6 +1361,8 @@ const SECTIONS = [
   { key:'invoices', label:'Invoices', icon:'invoices', show: () => true },
   { key:'shops', label:'Shops', icon:'shop', show: () => true },
   { key:'payments', label:'Payments', icon:'payments', show: () => true },
+  { key:'picking', label:'Picking list', icon:'list', show: () => true },
+  { key:'repeat', label:'Repeat orders', icon:'repeat', show: () => true },
   { key:'statements', label:'Statements', icon:'statements', show: () => true },
   { key:'stock', label:'Harvest & stock', icon:'crate', show: () => true },
   { key:'expenses', label:'Expenses', icon:'expenses', show: () => true },
@@ -1729,10 +1848,11 @@ function invoiceHTML(d, s, shop){
 function statementData(shop, month){
   const from = month + '-01', to = isoOf(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0));
   const dels = state.data.Deliveries.filter(d => d.shopId === shop.id && d.status === 'Delivered');
-  const pays = state.data.Payments.filter(p => p.shopId === shop.id);
-  const before = dels.filter(d => d.date < from).reduce((t, d) => t + d.total, 0) - pays.filter(p => p.date < from).reduce((t, p) => t + p.amount, 0);
+  const pays = state.data.Payments.filter(p => p.shopId === shop.id), cns = (state.data.CreditNotes || []).filter(c => c.shopId === shop.id);
+  const before = dels.filter(d => d.date < from).reduce((t, d) => t + d.total, 0) - pays.filter(p => p.date < from).reduce((t, p) => t + p.amount, 0) - cns.filter(c => c.date < from).reduce((t, c) => t + c.total, 0);
   const lines = dels.filter(d => d.date >= from && d.date <= to).map(d => ({ date: d.date, ref: d.number, text: 'Delivery' + (d.orderNo ? ', order ' + d.orderNo : ''), debit: d.total, credit: 0 }))
     .concat(pays.filter(p => p.date >= from && p.date <= to).map(p => ({ date: p.date, ref: p.reference || '', text: 'Payment, ' + (p.method || ''), debit: 0, credit: p.amount })))
+    .concat(cns.filter(c => c.date >= from && c.date <= to).map(c => ({ date: c.date, ref: c.number, text: 'Credit note' + (c.invoiceNo ? ' on ' + c.invoiceNo : '') + (c.reason ? ', ' + c.reason : ''), debit: 0, credit: c.total })))
     .sort((a, b) => a.date.localeCompare(b.date) || (b.debit - a.debit));
   let run = Math.round(before * 100) / 100;
   lines.forEach(l => { run = Math.round((run + l.debit - l.credit) * 100) / 100; l.balance = run; });
@@ -1760,6 +1880,18 @@ function statementHTML(o, s){
 }
 const docPdf = (kind, d) => ({ width: 800, filename: `BMES_Farm_${kind === 'delivery' ? 'Delivery_note' : 'Invoice'}_${safeName(d.number)}_${safeName(d.shop + ' ' + (d.branch || ''))}.pdf`, breaks: 'tr, .inv-totals, .inv-bottom-row, .inv-notes, .inv-top' });
 const stmtPdf = o => ({ width: 800, filename: `BMES_Farm_Statement_${safeName(o.shop.name + ' ' + (o.shop.branch || ''))}_${o.month}.pdf`, breaks: 'tr, .inv-totals, .inv-bottom-row, .inv-top' });
+
+function creditNoteHTML(c, s, shop){
+  const rows = c.items.map(it => `<tr><td>${esc(it.name)}</td><td>${esc(unitText(it))}</td><td class="num">${qtyText(it.qty)}</td><td class="num">${fmtNum(it.price)}</td><td class="num">${fmtNum((Number(it.qty) || 0) * (Number(it.price) || 0))}</td></tr>`).join('');
+  return `<div class="inv-doc farm-doc">
+    ${docHeader(s, 'Credit note', ['Date: ' + esc(slashDate(c.date)), 'Credit note No: ' + esc(c.number), c.invoiceNo ? 'For invoice: ' + esc(c.invoiceNo) : ''].filter(Boolean), esc(c.shop) + (c.branch ? '<br>' + esc(c.branch) : '') + (shop && shop.address ? '<br>' + esc(shop.address) : ''), 'Credit to')}
+    <table class="inv-table" style="margin-top:18px"><thead><tr><th>Returned</th><th>Unit</th><th class="num">Qty</th><th class="num">Unit Price</th><th class="num">Total</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="inv-totals"><table><tr class="total-row"><td>Credit</td><td>${money(c.total)}</td></tr></table></div>
+    <div class="inv-notes">${c.reason ? 'Reason: ' + esc(c.reason) + '. ' : ''}This amount is taken off ${c.invoiceNo ? 'invoice ' + esc(c.invoiceNo) : 'your account'} and shows on your statement.</div>
+    <div class="inv-bottom-row"><div></div><div class="sig-block"><div class="sig-line"></div><div class="sig-label">${esc(s.farmName)}</div></div></div>
+  </div>`;
+}
+const creditPdf = c => ({ width: 800, filename: `BMES_Farm_Credit_note_${safeName(c.number)}_${safeName(c.shop + ' ' + (c.branch || ''))}.pdf`, breaks: 'tr, .inv-totals, .inv-bottom-row, .inv-notes, .inv-top' });
 
 // =====================================================================
 // BMES FARM: screens
@@ -1823,7 +1955,7 @@ route('home', (v) => {
       <a class="tile" href="#/payments/new">${icon('payments')}<b>Payment received</b><span>A shop paid</span></a>
       <a class="tile" href="#/expenses/new">${icon('expenses')}<b>Add expense</b><span>Seed, fertiliser, diesel…</span></a>
     </div>
-    <div class="card mt"><h2>To deliver${todo.length ? ' (' + todo.length + ')' : ''}</h2>
+    <div class="card mt"><div class="vrow"><h2>To deliver${todo.length ? ' (' + todo.length + ')' : ''}</h2>${todo.length ? '<a class="btn sm ghost" href="#/picking">Picking list</a>' : ''}</div>
       ${todo.length ? `<div class="list flat">${todo.slice(0, 8).map(d => `<a class="item" href="#/orders/${d.id}"><div class="main"><div class="t">${esc(d.shop)}${d.branch ? ' <span class="muted">' + esc(d.branch) + '</span>' : ''}</div><div class="s">${esc(fmtDate(d.date))} · ${esc(d.items.map(i => qtyText(i.ordered) + ' ' + i.name).join(', '))}</div></div><div class="r">${orderChip(d)}</div></a>`).join('')}</div>` : '<p class="muted">No orders waiting.</p>'}
       ${short.length ? `<div class="notice bad mt">Not enough in stock for orders waiting: ${short.map(x => esc(x.p.name) + ' (need ' + qtyText(x.ordered) + ', have ' + qtyText(Math.max(0, x.inStock)) + ')').join(', ')}.</div>` : ''}
     </div>
@@ -1844,13 +1976,14 @@ route('orders', (v, p, q) => {
   if(p[0] && p[1] === 'edit') return orderForm(v, p[0], q);
   if(p[0] && p[1] === 'deliver') return deliverForm(v, p[0]);
   if(p[0]) return orderView(v, p[0], q);
-  const seg = UI.seg.orders || 'todo', query = UI.q.orders || '', L = farmLedger();
-  const list = state.data.Deliveries.filter(d => seg === 'all' || (seg === 'todo' ? d.status === 'Ordered' : seg === 'done' ? d.status === 'Delivered' : d.status === 'Delivered' && (L.deliveries[d.id] || {}).balance > 0.005))
+  const seg = UI.seg.orders === 'cancelled' ? 'cancelled' : 'todo', query = UI.q.orders || '';
+  const list = state.data.Deliveries.filter(d => d.status === (seg === 'todo' ? 'Ordered' : 'Cancelled'))
     .filter(d => matches(d, query, ['shop','branch','number','orderNo'])).sort(seg === 'todo' ? (a, b) => a.date.localeCompare(b.date) : (a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number));
   v.innerHTML = head('Orders', null, `<a class="btn orange fab" href="#/orders/new">${icon('plus','style="width:18px;height:18px"')} New order</a>`) + `
-    <div class="toolbar">${searchBox('oq', 'Search shop or number', query)}${segBar('oseg', [['todo','To deliver'],['done','Delivered'],['unpaid','Not paid'],['all','All']], seg)}</div>
-    ${list.length ? `<div class="list">${list.slice(0, 200).map(d => `<a class="item" href="#/orders/${d.id}"><div class="main"><div class="t">${esc(d.shop)}${d.branch ? ' <span class="muted">' + esc(d.branch) + '</span>' : ''}</div><div class="s">${esc(d.number)} · ${esc(fmtDate(d.date))}${d.orderNo ? ' · order ' + esc(d.orderNo) : ''}</div></div><div class="r"><div class="amt">${money(d.total)}</div>${orderChip(d)}</div></a>`).join('')}</div>`
-      : `<div class="empty"><b>${seg === 'todo' ? 'Nothing to deliver' : 'Nothing here yet'}</b>${seg === 'todo' ? 'Orders you add show here until they are delivered.' : ''}</div>`}`;
+    <p class="muted" style="margin-top:-6px">Orders waiting to be delivered. Once delivered, an order moves to <a href="#/invoices">Invoices</a>.</p>
+    <div class="toolbar">${searchBox('oq', 'Search shop or number', query)}${segBar('oseg', [['todo','To deliver'],['cancelled','Cancelled']], seg)}</div>
+    ${list.length ? `<div class="list">${list.slice(0, 200).map(d => `<a class="item" href="#/orders/${d.id}"><div class="main"><div class="t">${esc(d.shop)}${d.branch ? ' <span class="muted">' + esc(d.branch) + '</span>' : ''}</div><div class="s">${esc(d.number)} · ${esc(fmtDate(d.date))}${d.orderNo ? ' · order ' + esc(d.orderNo) : ''}${d.source === 'repeat' ? ' · repeat order' : d.source === 'shop page' ? ' · from shop page' : ''}</div></div><div class="r"><div class="amt">${money(d.total)}</div>${orderChip(d)}</div></a>`).join('')}</div>`
+      : `<div class="empty"><b>${seg === 'todo' ? 'Nothing to deliver' : 'No cancelled orders'}</b>${seg === 'todo' ? 'Orders you add show here until they are delivered.' : ''}</div>`}`;
   $('#oq').oninput = e => { UI.q.orders = e.target.value; clearTimeout(window.__oq); window.__oq = setTimeout(() => { render(); const i = $('#oq'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 300); };
   $$('#oseg button').forEach(b => b.onclick = () => { UI.seg.orders = b.dataset.k; render(); });
 });
@@ -1986,11 +2119,11 @@ function orderView(v, id, q){
   const L = farmLedger().deliveries[d.id], delivered = d.status === 'Delivered';
   let kind = q.doc || (delivered ? 'invoice' : 'delivery');
   const draw = async () => {
-    v.innerHTML = head(d.number + ' · ' + d.shop, '#/orders') + `
+    v.innerHTML = head((delivered ? 'Invoice ' : 'Order ') + d.number, delivered ? '#/invoices' : '#/orders') + `
       <div class="card">
         <div class="vrow"><div><div class="muted small">Shop</div><b>${esc(shopName({ name: d.shop, branch: d.branch }))}</b></div><div style="text-align:right">${orderChip(d)}</div></div>
         <div class="vgrid"><div><span>Delivery date</span><b>${esc(fmtDate(d.date))}</b></div><div><span>Total</span><b>${money(d.total)}</b></div>
-          ${delivered ? `<div><span>Paid</span><b>${money(L ? L.paid : 0)}</b></div><div><span>Due</span><b>${esc(fmtDate(d.dueDate))}</b></div>` : `<div><span>Shop's order no</span><b>${esc(d.orderNo || '–')}</b></div>`}
+          ${delivered ? `<div><span>Paid</span><b>${money(L ? L.paid : 0)}${L && L.credited ? ' + ' + money(L.credited) + ' credited' : ''}</b></div><div><span>Due</span><b>${esc(fmtDate(d.dueDate))}</b></div>` : `<div><span>Shop's order no</span><b>${esc(d.orderNo || '–')}</b></div>`}
           ${d.receivedBy ? `<div><span>Received by</span><b>${esc(d.receivedBy)}${d.signature ? ' (signed)' : ''}</b></div>` : ''}</div>
         <div class="btnrow mt">
           ${d.status === 'Ordered' ? `<a class="btn orange" href="#/orders/${d.id}/deliver">Mark delivered</a>` : ''}
@@ -1999,7 +2132,9 @@ function orderView(v, id, q){
           ${d.status !== 'Cancelled' ? `<a class="btn ghost" href="#/orders/${d.id}/edit">Change</a>` : ''}
           ${delivered && !d.rating && state.settings.ratingOn !== 'no' ? `<button class="btn ghost" id="dRate">${icon('star','style="width:16px;height:16px"')} Ask for a rating</button>` : ''}
           <button class="btn ghost" data-portal="${d.shopId}">${icon('link','style="width:16px;height:16px"')} Shop page</button>
+          ${delivered ? `<a class="btn ghost" href="#/credits/new?inv=${d.id}">Returns / credit note</a>` : ''}
         </div>
+        ${creditBits(d)}
         ${d.rating ? `<div class="notice good mt">The shop rated this delivery <span class="stars">${'★'.repeat(Number(d.rating))}${'☆'.repeat(5 - Number(d.rating))}</span> ${esc(d.rating)} out of 5${d.ratingComment ? ': "' + esc(d.ratingComment) + '"' : '.'}</div>` : ''}
         ${d.source === 'shop page' ? '<div class="notice mt">The shop placed this order themselves on their shop page.</div>' : ''}
       </div>
@@ -2007,6 +2142,7 @@ function orderView(v, id, q){
       <div id="docBox"><div class="loading"><div class="spin"></div></div></div>
       <div class="btnrow mt"><button class="btn" id="dPdf">Download PDF</button><a class="btn" href="#/email?kind=${kind}&id=${d.id}">${icon('mail','style="width:16px;height:16px"')} Email</a><button class="btn wa" id="dWa">${icon('wa','style="width:18px;height:18px"')} WhatsApp</button><button class="btn ghost" id="dPrint">Print</button></div>` : ''}
       <div class="btnrow mt">${d.status === 'Ordered' ? '<button class="btn ghost" id="dCancel">Cancel order</button>' : ''}<button class="btn danger" id="dDel">Delete</button></div>`;
+    $$('#bottomnav a, #side a').forEach(a => a.classList.toggle('on', a.dataset.k === (delivered ? 'invoices' : 'orders')));
     if($('#dRate')) $('#dRate').onclick = e => busy(e.currentTarget, 'Getting link…', () => askRating(d));
     $$('#dseg button').forEach(b => b.onclick = () => { kind = b.dataset.k; history.replaceState(null, '', '#/orders/' + d.id + '?doc=' + kind); draw(); });
     if($('#docBox')){ const html = await docFor(kind, d); $('#docBox').innerHTML = docFrame(html); fitDocs(); }
@@ -2014,7 +2150,7 @@ function orderView(v, id, q){
     if($('#dPrint')) $('#dPrint').onclick = async () => printDoc(await docFor(kind, d));
     if($('#dWa')) $('#dWa').onclick = e => shareWhatsApp(e.currentTarget, async () => ({ html: await docFor(kind, d), pdf: docPdf(kind, d), text: waText(kind === 'delivery' ? 'delivery note' : 'invoice', d.number, d.shop) }));
     if($('#dCancel')) $('#dCancel').onclick = e => { if(confirm('Cancel this order? It stays on the list as cancelled.')) busy(e.currentTarget, 'Saving…', async () => { const r = await call('saveDelivery', { record: Object.assign({}, d, { status: 'Cancelled' }) }); if(!r.ok) return toast(r.message, true); toast('Order cancelled.'); go('#/orders'); }); };
-    $('#dDel').onclick = e => confirmDelete('Deliveries', d.id, 'order ' + d.number, '#/orders')(e.currentTarget);
+    $('#dDel').onclick = e => confirmDelete('Deliveries', d.id, (delivered ? 'invoice ' : 'order ') + d.number, delivered ? '#/invoices' : '#/orders')(e.currentTarget);
   };
   draw();
 }
@@ -2040,7 +2176,11 @@ async function shareWhatsApp(btn, make){
 route('email', async (v, p, q) => {
   const kind = q.kind;
   let make, shop, number, back, docName;
-  if(kind === 'statement'){
+  if(kind === 'credit'){
+    const c = (state.data.CreditNotes || []).find(x => x.id === q.id); if(!c) return go('#/invoices');
+    shop = shopById(c.shopId); number = c.number; back = '#/credits/' + c.id; docName = 'credit note';
+    make = async () => ({ html: creditNoteHTML(c, state.settings, shop), pdf: creditPdf(c) });
+  } else if(kind === 'statement'){
     shop = shopById(q.shop); if(!shop) return go('#/shops');
     const o = statementData(shop, q.m || thisMonth());
     make = async () => ({ html: statementHTML(o, state.settings), pdf: stmtPdf(o) });
@@ -2517,7 +2657,7 @@ async function shopPage(token){
   if(!P.ok) return main.innerHTML = `<div class="card"><p>${esc(P.message)}</p></div>`;
   const C = P.company, shop = P.shop;
   // the documents read from `state`, so give them this shop's records only
-  state = { settings: C, data: { Shops: [shop], Products: P.products || [], Prices: P.prices || [], Deliveries: P.deliveries, Payments: P.payments, Harvests: [], Expenses: [] } };
+  state = { settings: C, data: { Shops: [shop], Products: P.products || [], Prices: P.prices || [], Deliveries: P.deliveries, Payments: P.payments, CreditNotes: P.creditNotes || [], Harvests: [], Expenses: [] } };
   const today = P.today || todayISO(), L = farmLedger();
   const dels = P.deliveries.filter(d => d.status === 'Delivered').sort((a, b) => b.date.localeCompare(a.date));
   const coming = P.deliveries.filter(d => d.status === 'Ordered').sort((a, b) => a.date.localeCompare(b.date));
@@ -2525,7 +2665,7 @@ async function shopPage(token){
   const owed = unpaid.reduce((t, d) => t + L.deliveries[d.id].balance, 0), late = unpaid.reduce((t, d) => t + (L.deliveries[d.id].overdue ? L.deliveries[d.id].balance : 0), 0);
   let tab = unpaid.length ? 'owed' : 'invoices', stM = today.slice(0, 7);
   const first = (dels.map(d => d.date).sort()[0] || today).slice(0, 7), months = []; for(let x = today.slice(0, 7); x >= first && months.length < 24; x = addMonths(x, -1)) months.push(x);
-  const invRow = d => `<div class="item"><div class="main"><div class="t">Invoice ${esc(d.number)}</div><div class="s">${esc(fmtDate(d.date))} · due ${esc(fmtDate(d.dueDate))}</div><div class="btnrow" style="margin-top:8px"><button class="btn sm ghost" data-doc="invoice" data-id="${d.id}">Invoice PDF</button><button class="btn sm ghost" data-doc="delivery" data-id="${d.id}">Delivery note</button></div></div><div class="r"><div class="amt">${money(d.total)}</div>${payChip(L.deliveries[d.id])}</div></div>`;
+  const invRow = d => `<div class="item"><div class="main"><div class="t">Invoice ${esc(d.number)}</div><div class="s">${esc(fmtDate(d.date))} · due ${esc(fmtDate(d.dueDate))}</div><div class="btnrow" style="margin-top:8px"><button class="btn sm ghost" data-doc="invoice" data-id="${d.id}">Invoice PDF</button><button class="btn sm ghost" data-doc="delivery" data-id="${d.id}">Delivery note</button>${(P.creditNotes || []).filter(c => c.deliveryId === d.id).map(c => `<button class="btn sm ghost" data-cn="${c.id}">Credit ${esc(c.number)}</button>`).join('')}</div></div><div class="r"><div class="amt">${money(d.total)}</div>${payChip(L.deliveries[d.id])}</div></div>`;
   const draw = () => {
     let body = '';
     if(tab === 'owed') body = unpaid.length ? `<div class="list">${unpaid.map(invRow).join('')}</div><div class="card bankcard mt"><h3>How to pay</h3><p>Bank: ${esc(C.bankName)}<br>Account name: ${esc(C.bankAccountName)}<br>Account number: <b>${esc(C.bankAccountNo)}</b><br>Branch code: ${esc(C.bankBranch)}</p><p class="small muted">Please use the invoice number as the reference.</p></div>` : '<div class="card"><p>Nothing to pay. Thank you!</p></div>';
@@ -2545,6 +2685,7 @@ async function shopPage(token){
       const d = P.deliveries.find(x => x.id === b.dataset.id);
       await exportPDF(b.dataset.doc === 'invoice' ? invoiceHTML(d, C, shop) : deliveryNoteHTML(d, C, shop, ''), docPdf(b.dataset.doc, d));
     }));
+    $$('[data-cn]').forEach(b => b.onclick = () => busy(b, '…', async () => { const c = P.creditNotes.find(x => x.id === b.dataset.cn); await exportPDF(creditNoteHTML(c, C, shop), creditPdf(c)); }));
     if($('#psM')) $('#psM').onchange = () => { stM = val('psM'); draw(); };
     if($('#psPdf')) $('#psPdf').onclick = e => busy(e.currentTarget, 'Making PDF…', async () => { const o = statementData(shop, stM); await exportPDF(statementHTML(o, C), stmtPdf(o)); });
     if(tab === 'order') wireOrder();
@@ -2572,6 +2713,153 @@ async function shopPage(token){
   };
   draw();
 }
+
+// ===================== CREDIT NOTES (returns) =====================
+const creditsOf = d => (state.data.CreditNotes || []).filter(c => c.deliveryId === d.id);
+function creditBits(d){
+  const cs = creditsOf(d);
+  return cs.length ? `<div class="notice mt">Credited for returns: ${cs.map(c => `<a href="#/credits/${c.id}">${esc(c.number)}</a> ${money(c.total)}${c.reason ? ' (' + esc(c.reason) + ')' : ''}`).join(', ')}.</div>` : '';
+}
+route('credits', (v, p, q) => {
+  if(p[0] === 'new') return creditForm(v, q);
+  const c = (state.data.CreditNotes || []).find(x => x.id === p[0]);
+  if(!c) return v.innerHTML = head('Credit note', '#/invoices') + '<div class="notice bad">That credit note was not found.</div>';
+  const shop = shopById(c.shopId), html = creditNoteHTML(c, state.settings, shop);
+  v.innerHTML = head('Credit note ' + c.number, c.deliveryId ? '#/orders/' + c.deliveryId + '?doc=invoice' : '#/invoices') + `
+    <div class="card"><div class="vgrid" style="margin-top:0"><div><span>Shop</span><b>${esc(shopName({ name: c.shop, branch: c.branch }))}</b></div><div><span>Credit</span><b>${money(c.total)}</b></div>
+      <div><span>Date</span><b>${esc(fmtDate(c.date))}</b></div><div><span>For invoice</span><b>${c.deliveryId ? `<a href="#/orders/${c.deliveryId}?doc=invoice">${esc(c.invoiceNo)}</a>` : '–'}</b></div></div>
+      ${c.reason ? `<p class="small" style="margin-bottom:0">Reason: ${esc(c.reason)}</p>` : ''}
+      <p class="small muted" style="margin-bottom:0">${c.restock === 'yes' ? 'The returned produce went back into stock.' : "The returned produce did not go back into stock."}</p></div>
+    ${docFrame(html)}
+    <div class="btnrow mt"><button class="btn" id="cPdf">Download PDF</button><a class="btn" href="#/email?kind=credit&id=${c.id}">${icon('mail','style="width:16px;height:16px"')} Email</a><button class="btn wa" id="cWa">${icon('wa','style="width:18px;height:18px"')} WhatsApp</button><button class="btn ghost" id="cPrint">Print</button></div>
+    <div class="btnrow mt"><button class="btn danger" id="cDel">Delete</button></div>`;
+  fitDocs();
+  $('#cPdf').onclick = e => busy(e.currentTarget, 'Making PDF…', () => exportPDF(html, creditPdf(c)));
+  $('#cPrint').onclick = () => printDoc(html);
+  $('#cWa').onclick = e => shareWhatsApp(e.currentTarget, async () => ({ html, pdf: creditPdf(c), text: `${greetingNow()} ${shopName({ name: c.shop, branch: c.branch })}, please find attached credit note ${c.number} for ${money(c.total)}${c.invoiceNo ? ' on invoice ' + c.invoiceNo : ''}.\n\nKind regards,\nBMES Farm` }));
+  $('#cDel').onclick = e => confirmDelete('CreditNotes', c.id, 'credit note ' + c.number, c.deliveryId ? '#/orders/' + c.deliveryId + '?doc=invoice' : '#/invoices')(e.currentTarget);
+});
+function creditForm(v, q){
+  const d = state.data.Deliveries.find(x => x.id === q.inv);
+  if(!d || d.status !== 'Delivered') return v.innerHTML = head('Credit note', '#/invoices') + '<div class="notice bad">Open the invoice first, then tap Returns / credit note.</div>';
+  const already = {}; creditsOf(d).forEach(c => c.items.forEach(it => { const k = it.productId || it.name; already[k] = (already[k] || 0) + Number(it.qty); }));
+  v.innerHTML = head('Returns on ' + d.number, '#/orders/' + d.id + '?doc=invoice') + `
+    <div class="card">
+      <p style="margin-top:0">${esc(shopName({ name: d.shop, branch: d.branch }))}: type how many of each came back or were refused. Their invoice and statement go down by that amount.</p>
+      <div class="olines">${d.items.map((it, i) => { const k = it.productId || it.name, left = Math.max(0, Number(it.qty) - (already[k] || 0)); return `<div class="oline cnl" data-i="${i}"><div class="on"><b>${esc(it.name)}</b><span>${esc(unitText(it))} · delivered ${qtyText(it.qty)}${already[k] ? ', ' + qtyText(already[k]) + ' credited before' : ''}</span></div><input class="input cq" type="number" inputmode="decimal" min="0" max="${left}" step="any" placeholder="0" aria-label="How many ${esc(it.name)} came back"><div class="op"><span>P</span><input class="input cp" type="number" inputmode="decimal" min="0" step="0.01" value="${esc(it.price)}" aria-label="Price"></div></div>`; }).join('')}</div>
+      <div class="ototal">Credit <b id="cTotal">P0.00</b></div>
+      <div class="grid g2">${fInput('cDate', 'Date', todayISO(), { type: 'date' })}${fInput('cReason', 'Reason', '', { ph: 'e.g. soft heads, wilted' })}</div>
+      <label class="check"><input type="checkbox" id="cBack"> The returned produce can still be sold (put it back in stock)</label>
+      <div class="btnrow mt"><button class="btn orange" id="cSave">Save credit note</button></div>
+    </div>`;
+  const read = () => $$('.cnl').map(l => { const it = d.items[Number(l.dataset.i)]; return { productId: it.productId, name: it.name, qty: l.querySelector('.cq').value, price: l.querySelector('.cp').value }; }).filter(x => Number(x.qty) > 0);
+  const sum = () => $('#cTotal').textContent = money(read().reduce((t, x) => t + Number(x.qty) * Number(x.price || 0), 0));
+  $$('.cnl input').forEach(i => i.addEventListener('input', sum));
+  $('#cSave').onclick = e => busy(e.currentTarget, 'Saving…', async () => {
+    const items = read(); if(!items.length) return toast('Type how many came back of at least one item.', true);
+    const res = await call('saveCreditNote', { record: { deliveryId: d.id, date: val('cDate'), reason: val('cReason'), restock: $('#cBack').checked ? 'yes' : 'no', items } });
+    if(!res.ok) return toast(res.message, true);
+    toast('Credit note ' + res.record.number + ' saved.');
+    go('#/credits/' + res.record.id);
+  });
+}
+// credit notes listed on the Invoices screen
+const _invRoute = ROUTES.invoices;
+route('invoices', (v, p, q) => {
+  if(UI.seg.inv !== 'credits'){
+    _invRoute(v, p, q);
+    const sb = $('#iseg'); if(sb){ sb.insertAdjacentHTML('beforeend', '<button type="button" data-k="credits">Credit notes</button>'); sb.lastElementChild.onclick = () => { UI.seg.inv = 'credits'; render(); }; }
+    return;
+  }
+  const list = (state.data.CreditNotes || []).slice().sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number));
+  v.innerHTML = head('Invoices') + `<div class="toolbar">${segBar('iseg', [['unpaid','Not paid'],['late','Overdue'],['paid','Paid'],['all','All'],['credits','Credit notes']], 'credits')}</div>
+    <p class="muted">To credit returns, open the invoice and tap Returns / credit note.</p>
+    ${list.length ? `<div class="list">${list.map(c => `<a class="item" href="#/credits/${c.id}"><div class="main"><div class="t">${esc(c.shop)}${c.branch ? ' <span class="muted">' + esc(c.branch) + '</span>' : ''}</div><div class="s">${esc(c.number)} · ${esc(fmtDate(c.date))}${c.invoiceNo ? ' · on ' + esc(c.invoiceNo) : ''}${c.reason ? ' · ' + esc(c.reason) : ''}</div></div><div class="r"><div class="amt">−${money(c.total)}</div></div></a>`).join('')}</div>` : '<div class="empty"><b>No credit notes</b>Returns you credit show here.</div>'}`;
+  $$('#iseg button').forEach(b => b.onclick = () => { UI.seg.inv = b.dataset.k; render(); });
+});
+
+// ===================== PICKING LIST =====================
+route('picking', (v, p, q) => {
+  const t = todayISO(), tm = isoOf(new Date(parseISO(t).getTime() + 86400000));
+  const day = UI.pickDay || t, late = UI.pickLate !== false;
+  const orders = state.data.Deliveries.filter(d => d.status === 'Ordered' && (d.date === day || (late && d.date < day))).sort((a, b) => a.date.localeCompare(b.date) || shopName({ name: a.shop, branch: a.branch }).localeCompare(shopName({ name: b.shop, branch: b.branch })));
+  const st = farmStock(), need = {};
+  orders.forEach(d => d.items.filter(it => it.productId).forEach(it => { need[it.productId] = (need[it.productId] || 0) + Number(it.ordered || it.qty); }));
+  const rows = Object.keys(need).map(id => { const pr = prodById(id) || { name: '?', unit: '' }, have = Math.max(0, (st[id] || {}).inStock || 0); return { pr, need: need[id], have, pick: Math.max(0, need[id] - have) }; }).sort((a, b) => a.pr.name.localeCompare(b.pr.name));
+  const extras = []; orders.forEach(d => d.items.filter(it => !it.productId).forEach(it => extras.push(qtyText(it.qty) + ' ' + it.name + ' (' + d.shop + ')')));
+  const dayLabel = day === t ? 'today' : day === tm ? 'tomorrow' : fmtDate(day);
+  const text = () => `Picking list for ${dayLabel} (${fmtDate(day)})\n\n` + rows.map(r => `${r.pr.name}: ${qtyText(r.need)} ${r.pr.unit}${r.pr.size ? ' ' + r.pr.size : ''}${r.pick > 0 ? ' (pick ' + qtyText(r.pick) + ')' : ''}`).join('\n') +
+    '\n\nPer shop:\n' + orders.map(d => `${d.shop}${d.branch ? ' ' + d.branch : ''}${d.date < t ? ' (late, was ' + fmtDate(d.date) + ')' : d.date < day ? ' (' + fmtDate(d.date) + ')' : ''}: ` + d.items.map(it => qtyText(it.ordered || it.qty) + ' ' + it.name).join(', ')).join('\n') + '\n\nBMES Farm';
+  v.innerHTML = head('Picking list') + `
+    <div class="toolbar">${segBar('pkd', [[t, 'Today'], [tm, 'Tomorrow']], day)}<input class="input" type="date" id="pkDate" value="${esc(day)}" style="flex:0 1 170px"></div>
+    <label class="check"><input type="checkbox" id="pkLate" ${late ? 'checked' : ''}> Include orders from earlier days not delivered yet</label>
+    ${orders.length ? `<div class="card"><h2>Pick for ${esc(dayLabel)}</h2>
+      <div class="pktable"><div class="pkh"><span>Product</span><span>Needed</span><span>In stock</span><span>To pick</span></div>
+      ${rows.map(r => `<div class="pkr"><span><b>${esc(r.pr.name)}</b><small>${esc(r.pr.unit + (r.pr.size ? ' ' + r.pr.size : ''))}</small></span><span>${qtyText(r.need)}</span><span>${qtyText(r.have)}</span><span class="${r.pick > 0 ? 'pk' : 'ok'}">${r.pick > 0 ? qtyText(r.pick) : '✓'}</span></div>`).join('')}</div>
+      ${extras.length ? `<p class="small muted">Also on the orders: ${esc(extras.join(', '))}</p>` : ''}
+      <div class="btnrow mt"><button class="btn wa" id="pkWa">${icon('wa','style="width:18px;height:18px"')} Send on WhatsApp</button><button class="btn ghost" id="pkCopy">Copy</button></div></div>
+      <div class="card"><h2>Per shop (${orders.length})</h2><div class="list flat">${orders.map(d => `<a class="item" href="#/orders/${d.id}"><div class="main"><div class="t">${esc(shopName({ name: d.shop, branch: d.branch }))}</div><div class="s wrap">${esc(d.items.map(it => qtyText(it.ordered || it.qty) + ' ' + it.name).join(', '))}</div></div><div class="r">${d.date < t ? '<span class="chip bad">Late</span>' : d.date < day ? '<span class="chip info">' + esc(fmtDate(d.date)) + '</span>' : ''}<div class="small muted">${esc(d.number)}</div></div></a>`).join('')}</div></div>`
+      : `<div class="empty"><b>Nothing to pick for ${esc(dayLabel)}</b>Orders for that day show here.</div>`}`;
+  $$('#pkd button').forEach(b => b.onclick = () => { UI.pickDay = b.dataset.k; render(); });
+  $('#pkDate').onchange = () => { if(val('pkDate')){ UI.pickDay = val('pkDate'); render(); } };
+  $('#pkLate').onchange = () => { UI.pickLate = $('#pkLate').checked; render(); };
+  if($('#pkWa')) $('#pkWa').onclick = () => shareText(text());
+  if($('#pkCopy')) $('#pkCopy').onclick = async () => { try { await navigator.clipboard.writeText(text()); toast('Copied.'); } catch(e){ toast("Couldn't copy on this phone. Use WhatsApp instead.", true); } };
+});
+
+// ===================== REPEAT ORDERS =====================
+const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const daysText = s => String(s || '').split(',').filter(x => x !== '').map(Number).sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7)).map(n => DAYS[n]).join(', ');
+route('repeat', (v, p, q) => {
+  if(p[0]) return repeatForm(v, p[0] === 'new' ? null : p[0], q);
+  const list = (state.data.Standing || []).slice().sort((a, b) => (a.active === 'no') - (b.active === 'no') || a.shop.localeCompare(b.shop));
+  const ahead = Number(state.settings.repeatDaysAhead || 7);
+  v.innerHTML = head('Repeat orders', null, `<a class="btn orange fab" href="#/repeat/new">${icon('plus','style="width:18px;height:18px"')} New repeat order</a>`) + `
+    <p class="muted" style="margin-top:-6px">For shops that order the same thing every week. The app puts each one on Orders by itself, ${ahead} days ahead. When a shop calls with a change, just change that order.</p>
+    ${list.length ? `<div class="list">${list.map(o => `<a class="item" href="#/repeat/${o.id}"><div class="main"><div class="t">${esc(o.shop)}</div><div class="s">Every ${esc(daysText(o.days))}</div><div class="s wrap">${esc(o.items.map(it => qtyText(it.qty) + ' ' + ((prodById(it.productId) || {}).name || '?')).join(', '))}</div></div><div class="r">${o.active === 'no' ? '<span class="chip">Paused</span>' : '<span class="chip good">On</span>'}</div></a>`).join('')}</div>` : '<div class="empty"><b>No repeat orders yet</b>Set one up for a shop that orders every week.</div>'}`;
+});
+function repeatForm(v, id, q){
+  const o = id ? (state.data.Standing || []).find(x => x.id === id) : null;
+  if(id && !o) return go('#/repeat');
+  if(!activeShops().length || !activeProducts().length) return v.innerHTML = head('Repeat order', '#/repeat') + '<div class="card"><p>Add your shops and products first.</p></div>';
+  let shopId = o ? o.shopId : (q.shop || activeShops()[0].id);
+  const days = new Set(o ? String(o.days).split(',').filter(x => x !== '').map(Number) : []);
+  const have = {}; (o ? o.items : []).forEach(it => have[it.productId] = it.qty);
+  const booked = o ? state.data.Deliveries.filter(d => d.standingId === o.id && d.status === 'Ordered').sort((a, b) => a.date.localeCompare(b.date)) : [];
+  v.innerHTML = head(o ? 'Repeat order' : 'New repeat order', '#/repeat') + `
+    <div class="card">
+      ${shopSelect('rsShop', shopId)}
+      <div class="field"><label>Which days</label><div class="chips" id="rsDays">${[1,2,3,4,5,6,0].map(n => `<button type="button" class="chipbtn ${days.has(n) ? 'on' : ''}" data-d="${n}">${DAYS[n]}</button>`).join('')}</div></div>
+      <div class="field"><label>How many each time <span class="muted small">(priced at the shop's price when it's booked)</span></label>
+        <div class="olines">${activeProducts().map(p => `<div class="oline" data-p="${p.id}"><div class="on"><b>${esc(p.name)}</b><span id="rp_${p.id}">${esc(p.unit + (p.size ? ' ' + p.size : ''))}</span></div><input class="input rq" type="number" inputmode="decimal" min="0" step="any" placeholder="0" value="${esc(have[p.id] || '')}"></div>`).join('')}</div></div>
+      ${fArea('rsNotes', 'Notes on each order (optional)', o ? o.notes : '', { rows: 2, ph: 'e.g. deliver before 8, back door' })}
+      ${fSelect('rsActive', 'Status', ['On', 'Paused'], o && o.active === 'no' ? 'Paused' : 'On')}
+      <div class="btnrow mt"><button class="btn orange" id="rsSave">Save</button>${o ? '<button class="btn danger" id="rsDel">Delete</button>' : ''}</div>
+    </div>
+    ${booked.length ? `<div class="card"><h2>Booked so far</h2><div class="list flat">${booked.map(d => `<a class="item" href="#/orders/${d.id}"><div class="main"><div class="t">${esc(fmtDate(d.date))}</div><div class="s">${esc(d.number)}</div></div><div class="r"><div class="amt">${money(d.total)}</div></div></a>`).join('')}</div></div>` : ''}`;
+  const prices = () => activeProducts().forEach(p => { const el = $('#rp_' + p.id); if(el) el.textContent = p.unit + (p.size ? ' ' + p.size : '') + ' · ' + money(priceFor(shopId, p.id)); });
+  prices();
+  $('#rsShop').onchange = () => { shopId = val('rsShop'); prices(); };
+  $$('#rsDays .chipbtn').forEach(b => b.onclick = () => { const n = Number(b.dataset.d); days.has(n) ? days.delete(n) : days.add(n); b.classList.toggle('on', days.has(n)); });
+  $('#rsSave').onclick = e => busy(e.currentTarget, 'Saving…', async () => {
+    const items = $$('.oline[data-p]').map(l => ({ productId: l.dataset.p, qty: l.querySelector('.rq').value })).filter(x => Number(x.qty) > 0);
+    const res = await call('saveStanding', { record: { id: o && o.id, shopId: val('rsShop'), days: [...days], items, notes: val('rsNotes'), active: val('rsActive') === 'Paused' ? 'no' : 'yes' } });
+    if(!res.ok) return toast(res.message, true);
+    const n = state.data.Deliveries.filter(d => d.standingId === res.record.id && d.status === 'Ordered').length;
+    toast(n ? 'Saved. ' + n + ' order' + (n === 1 ? ' is' : 's are') + ' on the list already.' : 'Saved.');
+    go('#/repeat');
+  });
+  if($('#rsDel')) $('#rsDel').onclick = e => confirmDelete('Standing', o.id, 'this repeat order (orders already booked stay)', '#/repeat')(e.currentTarget);
+}
+// repeat orders and returns on the shop screen
+const _shopView2 = shopView;
+shopView = function(v, id){
+  _shopView2(v, id);
+  const s = shopById(id); if(!s) return;
+  const rs = (state.data.Standing || []).filter(o => o.shopId === id);
+  const btns = $('#view .btnrow');
+  if(btns) btns.insertAdjacentHTML('beforeend', `<a class="btn ghost" href="${rs.length ? '#/repeat/' + rs[0].id : '#/repeat/new?shop=' + id}">${icon('repeat','style="width:16px;height:16px"')} ${rs.length ? 'Repeat order: ' + esc(daysText(rs[0].days)) : 'Set up a repeat order'}</a>`);
+};
 
 // ---------- demo data: a few months of a vegetable farm supplying shops ----------
 function seedDemo(){
@@ -2622,6 +2910,11 @@ function seedDemo(){
   });
   // orders still to deliver
   [[0, 1], [1, 1], [3, 2], [4, 0]].forEach(([si, n]) => { const items = lines(si).slice(0, 3); if(items.length) H('saveDelivery', { record: { date: day(n), shopId: shops[si].id, status: 'Ordered', orderNo: si === 1 ? 'PO ' + (4400 + si) : '', items: items.map(it => Object.assign(it, { price: prods.find(x => x.id === it.productId).price })) } }); });
+  // a couple of returns, and two shops on repeat orders
+  const dl = S.read('Deliveries').filter(d => d.status === 'Delivered' && d.date > day(-30));
+  [dl[2], dl[7]].filter(Boolean).forEach((d, i) => { const it = JSON.parse(d.items)[0]; H('saveCreditNote', { record: { deliveryId: d.id, date: d.date, reason: i ? 'Wilted on arrival' : 'Soft heads', items: [{ productId: it.productId, name: it.name, qty: Math.max(1, Math.round(it.qty / 5)) }] } }); });
+  H('saveStanding', { record: { shopId: shops[0].id, days: [2, 5], items: [{ productId: prods[0].id, qty: 40 }, { productId: prods[1].id, qty: 30 }, { productId: prods[3].id, qty: 8 }], notes: 'Deliver before 8' } });
+  H('saveStanding', { record: { shopId: shops[1].id, days: [1], items: [{ productId: prods[2].id, qty: 25 }, { productId: prods[4].id, qty: 6 }] } });
   // expenses
   const ex = [['Seed and seedlings', 'Cabbage', 'Cabbage seedlings 2 trays', 480], ['Fertiliser', 'Cabbage', 'LAN 2 x 50 kg', 760], ['Fertiliser', 'Onions', 'Compound C', 520], ['Sprays and chemicals', 'Tomatoes', 'Fungicide', 340],
     ['Seed and seedlings', 'Spinach', 'Spinach seed', 160], ['Packaging (bags, pockets)', '', 'Onion pockets x 200', 300], ['Diesel and fuel', '', 'Bakkie diesel', 650], ['Wages', '', 'Two farm workers', 3200], ['Water and electricity', '', 'Borehole pump power', 420]];

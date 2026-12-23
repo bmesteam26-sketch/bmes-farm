@@ -498,6 +498,20 @@ h3.sub{margin:20px 0 8px;font-size:16px}
 .pkr small{display:block;color:var(--muted);font-size:11.5px}
 .pkr .pk{font-weight:800;color:var(--bad)}.pkr .ok{color:var(--good);font-weight:800}
 
+/* farm drawings for the tabs */
+.nicon{display:block;flex:none}
+#bottomnav .nicon{width:30px;height:30px;padding:2px 12px;border-radius:16px;box-sizing:content-box;filter:grayscale(1) opacity(.62);transition:filter .2s,background .2s,transform .2s}
+#bottomnav a.on .nicon{filter:none;background:rgba(227,165,43,.2);transform:translateY(-1px)}
+#bottomnav a:active .nicon{transform:scale(.92)}
+#side .nicon{width:26px;height:26px;filter:grayscale(.85) opacity(.75)}
+#side a.on .nicon,#side a:hover .nicon{filter:none}
+.tile .nicon{width:40px;height:40px}
+.moregrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}
+.moregrid a{display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 8px 14px;background:#fff;border:1px solid var(--line);border-radius:16px;text-decoration:none;color:var(--ink);font-weight:600;font-size:13.5px;text-align:center;line-height:1.2}
+.moregrid a:active{transform:scale(.97)}
+.moregrid .nicon{width:46px;height:46px}
+@media (prefers-reduced-motion:reduce){#bottomnav .nicon{transition:none}}
+
 </style>
 </head>
 <body>
@@ -1376,8 +1390,8 @@ function buildNav(){
   const items = navItems();
   const main = items.filter(i => i.key !== 'account');
   const bottom = main.length <= 5 ? main : main.slice(0, 4).concat([{ key:'more', label:'More', icon:'more' }]);
-  $('#bottomnav').innerHTML = bottom.map(i => `<a href="#/${i.key}" data-k="${i.key}">${icon(i.icon)}<span>${esc(i.label)}</span></a>`).join('');
-  $('#side').innerHTML = items.map(i => (i.key === 'account' ? '<div class="sep"></div>' : '') + `<a href="#/${i.key}" data-k="${i.key}">${icon(i.icon)}<span>${esc(i.label)}</span></a>`).join('');
+  $('#bottomnav').innerHTML = bottom.map(i => `<a href="#/${i.key}" data-k="${i.key}">${navIcon(i.key)}<span>${esc(i.label)}</span></a>`).join('');
+  $('#side').innerHTML = items.map(i => (i.key === 'account' ? '<div class="sep"></div>' : '') + `<a href="#/${i.key}" data-k="${i.key}">${navIcon(i.key)}<span>${esc(i.label)}</span></a>`).join('');
   $('#whoBtn').textContent = state.me.name;
   markNav();
 }
@@ -1510,6 +1524,69 @@ function confirmDelete(table, id, label, backHash){
     });
   };
 }
+
+// ---------- farm navigation icons: small coloured drawings (grey until their tab is open) ----------
+const NI = {
+  O: '#173D22', G: '#2E7D32', L: '#6DBE45', Y: '#E3A52B', R: '#E0533D', C: '#F6EBD0', W: '#B7793A', B: '#7A4E2A', S: '#8FD3F4'
+};
+const NAV_ICONS = {
+  // a sun over three rows of growing plants, the tallest in front
+  home: `<circle cx="25" cy="7" r="3.6" fill="${NI.Y}"/><path d="M3 28h26" stroke="${NI.B}" stroke-width="2.2" stroke-linecap="round"/>
+    <rect x="5.5" y="19" width="4.5" height="9" rx="1.2" fill="${NI.G}"/><rect x="13.5" y="14" width="4.5" height="14" rx="1.2" fill="${NI.G}"/><rect x="21.5" y="16.5" width="4.5" height="11.5" rx="1.2" fill="${NI.G}"/>
+    <path d="M7.7 19c-2.6-.3-3.8-2-3.6-4 2.2-.1 3.6 1.3 3.6 4zM7.8 19c2.4-.6 3.3-2.3 2.8-4.1-2 .3-3.1 1.8-2.8 4.1z" fill="${NI.L}"/>
+    <path d="M15.7 14c-2.8-.4-4-2.4-3.7-4.6 2.4 0 3.8 1.6 3.7 4.6zM15.8 14c2.6-.7 3.5-2.6 3-4.6-2.1.4-3.3 2.1-3 4.6z" fill="${NI.L}"/>
+    <path d="M23.7 16.5c-2.6-.4-3.7-2.2-3.4-4.2 2.2 0 3.5 1.5 3.4 4.2z" fill="${NI.L}"/>`,
+  // a green bakkie carrying a crate of tomatoes and a cabbage
+  orders: `<rect x="2.5" y="13" width="15" height="9.5" rx="1.5" fill="${NI.W}"/><path d="M2.5 16.2h15M2.5 19.4h15" stroke="${NI.B}" stroke-width="1"/>
+    <circle cx="6.5" cy="11.5" r="3" fill="${NI.R}"/><circle cx="11" cy="11.2" r="3.2" fill="${NI.L}"/><path d="M9 10.3c1.3.6 2.7.6 4 0" stroke="${NI.G}" stroke-width="1" fill="none"/><circle cx="15.2" cy="11.8" r="2.6" fill="${NI.R}"/>
+    <path d="M17.5 13h6.3l4.2 5v4.5H17.5z" fill="${NI.G}"/><path d="M19.4 14.6h3.6l2.6 3.2h-6.2z" fill="${NI.S}"/>
+    <rect x="1.5" y="22" width="28" height="2.6" rx="1.3" fill="${NI.O}"/><circle cx="8" cy="25" r="3" fill="${NI.O}"/><circle cx="8" cy="25" r="1.2" fill="${NI.C}"/><circle cx="23" cy="25" r="3" fill="${NI.O}"/><circle cx="23" cy="25" r="1.2" fill="${NI.C}"/>`,
+  // a bill with a leaf stamp in the corner and a green total
+  invoices: `<path d="M7 3h13l5 5v20.5l-2.3-1.4-2.4 1.4-2.3-1.4-2.4 1.4-2.3-1.4-2.4 1.4L7 26.6z" fill="${NI.C}" stroke="${NI.O}" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="M20 3v5h5" fill="none" stroke="${NI.O}" stroke-width="1.6" stroke-linejoin="round"/>
+    <path d="M10.5 11.5h7M10.5 15h10M10.5 18.5h6" stroke="${NI.O}" stroke-width="1.6" stroke-linecap="round"/>
+    <circle cx="20.5" cy="21.2" r="3.4" fill="${NI.G}"/><path d="M19 22.6c.1-2 1.1-3.2 3.2-3.3-.1 2-1.2 3.2-3.2 3.3z" fill="${NI.L}"/>`,
+  // a market stall with a striped awning and vegetables on the counter
+  shops: `<path d="M4 13.5h24v14H4z" fill="${NI.C}" stroke="${NI.O}" stroke-width="1.6"/>
+    <path d="M3 6h26l1.5 6.5c0 1.9-1.5 3-3.25 3s-3.25-1.1-3.25-3c0 1.9-1.5 3-3.25 3s-3.25-1.1-3.25-3c0 1.9-1.5 3-3.25 3s-3.25-1.1-3.25-3c0 1.9-1.5 3-3.25 3S1.5 14.4 1.5 12.5z" fill="${NI.G}"/>
+    <path d="M9.5 6l-1.3 6.5M16 6v6.5M22.5 6l1.3 6.5" stroke="${NI.C}" stroke-width="2.4"/>
+    <rect x="6.5" y="20.5" width="19" height="7" rx="1" fill="${NI.W}"/><circle cx="10.5" cy="20" r="2.4" fill="${NI.R}"/><circle cx="15.5" cy="19.6" r="2.7" fill="${NI.L}"/><circle cx="21" cy="20" r="2.4" fill="${NI.Y}"/>`,
+  // a pea pod with three peas
+  more: `<path d="M3 21c4-7.5 13-12 26-10-3.5 8.5-13.5 13-26 10z" fill="${NI.L}" stroke="${NI.G}" stroke-width="1.6" stroke-linejoin="round"/>
+    <circle cx="10" cy="18.4" r="2.6" fill="${NI.G}"/><circle cx="16" cy="16.6" r="2.6" fill="${NI.G}"/><circle cx="22" cy="14.6" r="2.6" fill="${NI.G}"/><path d="M29 11c.8-1.5 1.8-2.3 2.6-2.6" stroke="${NI.G}" stroke-width="1.6" stroke-linecap="round"/>`,
+  // a stack of gold coins with a P
+  payments: `<ellipse cx="13" cy="24" rx="9" ry="3.4" fill="${NI.Y}" stroke="${NI.B}" stroke-width="1.3"/><ellipse cx="13" cy="20.5" rx="9" ry="3.4" fill="${NI.Y}" stroke="${NI.B}" stroke-width="1.3"/><ellipse cx="13" cy="17" rx="9" ry="3.4" fill="#F2C24E" stroke="${NI.B}" stroke-width="1.3"/>
+    <circle cx="22" cy="11" r="7.5" fill="#F2C24E" stroke="${NI.B}" stroke-width="1.4"/><path d="M20 14.8V7.5h2.6c1.4 0 2.3.9 2.3 2.1s-.9 2.1-2.3 2.1H20" fill="none" stroke="${NI.B}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>`,
+  // a woven basket full of vegetables
+  picking: `<path d="M8 12.5c0-5 3.6-8.5 8-8.5s8 3.5 8 8.5" fill="none" stroke="${NI.W}" stroke-width="2"/>
+    <circle cx="11" cy="13" r="3.3" fill="${NI.R}"/><circle cx="16.5" cy="12" r="3.6" fill="${NI.L}"/><path d="M21 9.5l2.8 6.4-3.5.4z" fill="#F08A24"/><path d="M21.6 9.4c.2-1.5 1-2.4 2.3-2.6" stroke="${NI.G}" stroke-width="1.4" fill="none"/>
+    <path d="M4 14.5h24l-2.6 12a2 2 0 0 1-2 1.6H8.6a2 2 0 0 1-2-1.6z" fill="${NI.W}"/><path d="M5.3 18.5h21.4M6.1 22.5h19.8M11 14.5l.8 13.6M16 14.5v13.6M21 14.5l-.8 13.6" stroke="${NI.B}" stroke-width="1.1"/>`,
+  // a calendar with a green arrow going round
+  repeat: `<rect x="3.5" y="6" width="22" height="20" rx="2.5" fill="${NI.C}" stroke="${NI.O}" stroke-width="1.6"/><path d="M3.5 6h22v5h-22z" fill="${NI.R}"/><path d="M9 3.5v5M20 3.5v5" stroke="${NI.O}" stroke-width="1.8" stroke-linecap="round"/>
+    <circle cx="23" cy="22.5" r="6.5" fill="${NI.G}"/><path d="M20 22.5a3 3 0 1 0 1-2.2" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/><path d="M19.6 18.3l1.6 2.1-2.4.6" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M8 15h3M13 15h3M8 19h3" stroke="${NI.O}" stroke-width="1.6" stroke-linecap="round"/>`,
+  // a clipboard with a little bar chart
+  statements: `<rect x="5" y="5" width="20" height="23" rx="2.5" fill="${NI.W}"/><rect x="7.5" y="8" width="15" height="17.5" rx="1" fill="${NI.C}"/><rect x="10.5" y="3" width="9" height="4.5" rx="1.5" fill="${NI.O}"/>
+    <path d="M10 13h10M10 16.5h7" stroke="${NI.O}" stroke-width="1.5" stroke-linecap="round"/><rect x="10" y="20" width="2.4" height="3.5" fill="${NI.G}"/><rect x="13.8" y="18.5" width="2.4" height="5" fill="${NI.G}"/><rect x="17.6" y="19.5" width="2.4" height="4" fill="${NI.R}"/>`,
+  // a wooden crate with cabbages
+  stock: `<circle cx="10.5" cy="12.5" r="4.6" fill="${NI.L}"/><path d="M7.5 11.5c2 .9 4 .9 6 0" stroke="${NI.G}" stroke-width="1.2" fill="none"/><circle cx="20.5" cy="12" r="5" fill="${NI.L}"/><path d="M17.2 10.8c2.2 1 4.4 1 6.6 0" stroke="${NI.G}" stroke-width="1.2" fill="none"/>
+    <path d="M3.5 15h25v12h-25z" fill="${NI.W}" stroke="${NI.B}" stroke-width="1.4"/><path d="M3.5 21h25" stroke="${NI.B}" stroke-width="1.4"/><path d="M7 15v12M25 15v12" stroke="${NI.B}" stroke-width="1.4"/>`,
+  // a watering can (what the farm spends on)
+  expenses: `<path d="M6 13h13v11.5a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2z" fill="${NI.G}"/><path d="M8.5 13a4 4 0 0 1 8 0" fill="none" stroke="${NI.O}" stroke-width="1.8"/>
+    <path d="M19 16.5l7-5.5 1.3 1.6-7.6 7z" fill="${NI.G}"/><rect x="25.5" y="8.5" width="4" height="4.6" rx=".8" transform="rotate(-40 27.5 10.8)" fill="${NI.O}"/>
+    <circle cx="29.6" cy="15" r=".9" fill="${NI.S}"/><circle cx="28" cy="17.6" r=".9" fill="${NI.S}"/><circle cx="30.6" cy="18.4" r=".9" fill="${NI.S}"/>
+    <circle cx="12.5" cy="19.5" r="3.2" fill="${NI.Y}"/><path d="M11.5 21.3v-3.6h1.3c.7 0 1.1.4 1.1 1s-.4 1-1.1 1h-1.3" fill="none" stroke="${NI.B}" stroke-width="1" stroke-linecap="round"/>`,
+  // a seedling growing out of a gold coin
+  crops: `<ellipse cx="16" cy="25" rx="10" ry="3.6" fill="${NI.Y}" stroke="${NI.B}" stroke-width="1.3"/><path d="M16 24V12" stroke="${NI.G}" stroke-width="2" stroke-linecap="round"/>
+    <path d="M16 15c-5.5.2-8.6-2.9-8.4-8 5 .1 8.3 3 8.4 8z" fill="${NI.L}"/><path d="M16 13.5c4.6-.6 7.3-3.6 7-8-4.5.6-7.1 3.4-7 8z" fill="${NI.G}"/>`,
+  // a gear with a leaf in the middle
+  settings: `<path d="M14 3h4l.7 3.3 2.4 1 2.8-1.9 2.8 2.8-1.9 2.8 1 2.4L29 14v4l-3.3.7-1 2.4 1.9 2.8-2.8 2.8-2.8-1.9-2.4 1-.7 3.2h-4l-.7-3.2-2.4-1-2.8 1.9-2.8-2.8 1.9-2.8-1-2.4L3 18v-4l3.3-.7 1-2.4-1.9-2.8 2.8-2.8 2.8 1.9 2.4-1z" fill="${NI.O}"/>
+    <circle cx="16" cy="16" r="6" fill="${NI.C}"/><path d="M13.3 18.8c-.1-3.6 2-5.7 5.6-5.7.1 3.5-2.1 5.6-5.6 5.7z" fill="${NI.L}"/><path d="M13.3 18.8l3-3" stroke="${NI.G}" stroke-width="1.1"/>`,
+  // a farmer in a straw hat
+  account: `<circle cx="16" cy="15" r="6" fill="#C98B5E"/><path d="M5 29c.8-5.5 5.4-8.5 11-8.5S26.2 23.5 27 29z" fill="${NI.G}"/><path d="M12.3 22v7M19.7 22v7" stroke="${NI.O}" stroke-width="1.4"/>
+    <path d="M4 11.5c3.4-1.6 20.6-1.6 24 0-3 1.3-21 1.3-24 0z" fill="${NI.Y}"/><path d="M10.5 11c0-3.8 2.5-6.5 5.5-6.5s5.5 2.7 5.5 6.5" fill="${NI.Y}"/><path d="M10.6 9.3h10.8" stroke="${NI.R}" stroke-width="1.6"/>`
+};
+const navIcon = k => NAV_ICONS[k] ? `<svg class="nicon" viewBox="0 0 32 32" aria-hidden="true">${NAV_ICONS[k]}</svg>` : icon(k);
 
 // =====================================================================
 // OFFLINE MODE: a saved copy of the data on the phone, and an outbox
@@ -1950,10 +2027,10 @@ route('home', (v) => {
       <a class="kpi" href="#/crops" style="text-decoration:none;color:inherit"><div class="l">Profit this month</div><div class="v" style="color:${salesM - expM < 0 ? 'var(--bad)' : 'var(--good)'}">${moneyShort(salesM - expM)}</div><div class="d">Sales minus expenses</div></a>
     </div>
     <div class="tiles mt">
-      <a class="tile" href="#/orders/new">${icon('truck')}<b>New order</b><span>A shop's order or a delivery</span></a>
-      <a class="tile" href="#/stock/new">${icon('crate')}<b>Record harvest</b><span>What was picked today</span></a>
-      <a class="tile" href="#/payments/new">${icon('payments')}<b>Payment received</b><span>A shop paid</span></a>
-      <a class="tile" href="#/expenses/new">${icon('expenses')}<b>Add expense</b><span>Seed, fertiliser, diesel…</span></a>
+      <a class="tile" href="#/orders/new">${navIcon('orders')}<b>New order</b><span>A shop's order or a delivery</span></a>
+      <a class="tile" href="#/stock/new">${navIcon('stock')}<b>Record harvest</b><span>What was picked today</span></a>
+      <a class="tile" href="#/payments/new">${navIcon('payments')}<b>Payment received</b><span>A shop paid</span></a>
+      <a class="tile" href="#/expenses/new">${navIcon('expenses')}<b>Add expense</b><span>Seed, fertiliser, diesel…</span></a>
     </div>
     <div class="card mt"><div class="vrow"><h2>To deliver${todo.length ? ' (' + todo.length + ')' : ''}</h2>${todo.length ? '<a class="btn sm ghost" href="#/picking">Picking list</a>' : ''}</div>
       ${todo.length ? `<div class="list flat">${todo.slice(0, 8).map(d => `<a class="item" href="#/orders/${d.id}"><div class="main"><div class="t">${esc(d.shop)}${d.branch ? ' <span class="muted">' + esc(d.branch) + '</span>' : ''}</div><div class="s">${esc(fmtDate(d.date))} · ${esc(d.items.map(i => qtyText(i.ordered) + ' ' + i.name).join(', '))}</div></div><div class="r">${orderChip(d)}</div></a>`).join('')}</div>` : '<p class="muted">No orders waiting.</p>'}
@@ -2516,7 +2593,7 @@ route('account', (v) => {
   $('#aOut').onclick = () => { if(signOut() !== false) location.hash = ''; };
 });
 route('more', (v) => {
-  v.innerHTML = head('More') + `<div class="list">${navItems().filter(i => ['home','orders','invoices','shops'].indexOf(i.key) < 0).map(i => `<a class="item" href="#/${i.key}"><div style="width:24px;color:var(--orange)">${icon(i.icon)}</div><div class="main"><div class="t">${esc(i.label)}</div></div></a>`).join('')}</div>`;
+  v.innerHTML = head('More') + `<div class="moregrid">${navItems().filter(i => ['home','orders','invoices','shops'].indexOf(i.key) < 0).map(i => `<a href="#/${i.key}">${navIcon(i.key)}<span>${esc(i.label)}</span></a>`).join('')}</div>`;
 });
 
 // ===================== INVOICES =====================

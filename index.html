@@ -512,6 +512,17 @@ h3.sub{margin:20px 0 8px;font-size:16px}
 .moregrid .nicon{width:46px;height:46px}
 @media (prefers-reduced-motion:reduce){#bottomnav .nicon{transition:none}}
 
+.receipt{max-width:380px;margin-left:auto;margin-right:auto}
+.rc-h{text-align:center;font-weight:800;font-size:17px;color:var(--navy)}.rc-s{text-align:center;color:var(--muted);font-size:13px;margin:2px 0 10px}
+.rc-l{display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px dashed var(--line)}.rc-l small{display:block;color:var(--muted);font-size:12px}
+.rc-t{display:flex;justify-content:space-between;padding:12px 0 4px;font-size:18px}
+.remcard .amt{font-weight:800}
+a.bestcard{display:block;text-decoration:none;color:inherit}
+.bestcard .rank{width:34px;height:34px;border-radius:50%;background:var(--navy);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;flex:none;margin-right:10px}
+.bestcard .vrow{align-items:center}.bestcard .amt{font-weight:800;font-size:17px}
+.stops{margin:6px 0 0;padding-left:22px}.stops li{padding:8px 0;border-bottom:1px solid var(--line-2)}.stops li b{display:block}.stops li span{display:block;font-size:13px;color:var(--muted)}.stops li a{font-size:13px}
+.stops li.nospot{color:var(--muted)}
+
 </style>
 </head>
 <body>
@@ -561,7 +572,7 @@ var CORE_VERSION = 1;
 
 var TABLES = {
   Users: ['id','name','pinHash','salt','role','perms','active','createdAt'],
-  Shops: ['id','name','branch','contact','phone','email','address','terms','active','notes','createdAt','updatedAt'],
+  Shops: ['id','name','branch','contact','phone','email','address','terms','active','notes','createdAt','updatedAt','lat','lng'],
   Products: ['id','name','unit','size','crop','price','active','createdAt','updatedAt'],
   Prices: ['id','shopId','productId','price','updatedAt'],
   Deliveries: ['id','number','date','shopId','shop','branch','orderNo','items','total','status','dueDate','deliveredAt','receivedBy','signature','notes','createdAt','updatedAt','rating','ratingComment','ratedAt','source','standingId'],
@@ -570,6 +581,8 @@ var TABLES = {
   Payments: ['id','date','shopId','shop','amount','method','reference','notes','createdAt','updatedAt'],
   Harvests: ['id','date','productId','product','kind','qty','field','notes','createdAt','updatedAt'],
   Expenses: ['id','date','category','crop','description','supplier','amount','method','notes','createdAt','updatedAt'],
+  CashSales: ['id','number','date','items','total','method','buyer','notes','createdAt','updatedAt'],
+  Reminders: ['id','shopId','shop','at','channel','level','amount','createdAt'],
   Settings: ['key','value'],
   EmailLog: ['id','at','kind','docId','docNumber','shop','to','cc','subject','attachments']
 };
@@ -589,6 +602,12 @@ var DEFAULT_SETTINGS = {
   termsDays: '14',
   nextNo: '1',
   nextCreditNo: '1',
+  nextCashNo: '1',
+  farmLat: '',
+  farmLng: '',
+  remind1: 'Hi {shop}, a friendly reminder from BMES Farm: {amount} is now past its due date ({invoices}). Please pay when you can.\n\nBank: {bank}\n\nThank you!',
+  remind2: 'Hi {shop}, this is our second reminder from BMES Farm. {amount} is overdue ({invoices}), the oldest by {days} days. Please arrange payment this week.\n\nBank: {bank}\n\nThank you.',
+  remind3: 'Hi {shop}, {amount} owed to BMES Farm is now {days} days overdue ({invoices}). Please pay within 3 days, or call us on {phone} to agree a plan. We may have to hold further deliveries until it is settled.\n\nBank: {bank}',
   repeatDaysAhead: '7',
   units: 'bag\npocket\nhead\nbunch',
   crops: 'Cabbage\nSpinach\nRape\nTomatoes\nOnions\nPotatoes\nCarrots\nButternut\nGreen pepper',
@@ -747,6 +766,8 @@ function allData(S){
     Harvests: rows(S, 'Harvests', ['qty']),
     Expenses: rows(S, 'Expenses', ['amount']),
     CreditNotes: rows(S, 'CreditNotes', ['total']).map(function(c){ c.items = parseItems(c.items); return c; }),
+    CashSales: rows(S, 'CashSales', ['total']).map(function(c){ c.items = parseItems(c.items); return c; }),
+    Reminders: rows(S, 'Reminders', ['level','amount']),
     Standing: rows(S, 'Standing').map(function(o){ o.items = parseItems(o.items); delete o.booked; return o; })
   };
 }
@@ -797,6 +818,7 @@ function stockLevels(data){
     if(d.status === 'Cancelled') return;
     (d.items || []).forEach(function(it){ if(!it.productId) return; var s = of(it.productId); if(d.status === 'Delivered') s.delivered += num(it.qty); else s.ordered += num(it.ordered || it.qty); });
   });
+  (data.CashSales || []).forEach(function(c){ (c.items || []).forEach(function(it){ if(it.productId) of(it.productId).delivered += num(it.qty); }); });
   (data.CreditNotes || []).forEach(function(c){ if(c.restock === 'yes') (c.items || []).forEach(function(it){ if(it.productId) of(it.productId).delivered -= num(it.qty); }); });
   Object.keys(st).forEach(function(k){ var s = st[k]; s.inStock = r2(s.harvested - s.lost - s.delivered); });
   return st;
@@ -813,6 +835,10 @@ function cropProfit(data, from, to){
       var p = prod[it.productId] || {}, name = it.extra ? 'Other income (fees and extras)' : (str(p.crop || it.crop || p.name || it.name) || 'Other'), x = c(name);
       x.sales = r2(x.sales + num(it.qty) * num(it.price));
     });
+  });
+  (data.CashSales || []).forEach(function(cs){
+    if(cs.date < from || cs.date > to) return;
+    (cs.items || []).forEach(function(it){ var p = prod[it.productId] || {}, x = c(it.productId ? (str(p.crop || it.crop || p.name || it.name) || 'Other') : 'Other income (fees and extras)'); x.sales = r2(x.sales + num(it.qty) * num(it.price)); x.cash = r2((x.cash || 0) + num(it.qty) * num(it.price)); });
   });
   (data.CreditNotes || []).forEach(function(cn){
     if(cn.date < from || cn.date > to) return;
@@ -841,7 +867,9 @@ function saveShop(req, me, S){
   if(r.id && !ex) throw UserError('That shop no longer exists.');
   var rec = { id: ex ? ex.id : S.uuid(), name: need(r.name, 'Shop name').slice(0, 120), branch: str(r.branch, 120), contact: str(r.contact, 120),
     phone: str(r.phone, 60), email: str(r.email, 200), address: str(r.address, 300), terms: String(Math.max(0, Math.min(120, Math.round(num(r.terms === '' || r.terms == null ? readSettings(S).termsDays : r.terms))))),
-    active: r.active === 'no' ? 'no' : 'yes', notes: str(r.notes, 1000) };
+    active: r.active === 'no' ? 'no' : 'yes', notes: str(r.notes, 1000), lat: '', lng: '' };
+  var la = num(r.lat), ln = num(r.lng);
+  if(r.lat !== '' && r.lat != null && Math.abs(la) <= 90 && Math.abs(ln) <= 180 && !(la === 0 && ln === 0)){ rec.lat = String(Math.round(la * 1e6) / 1e6); rec.lng = String(Math.round(ln * 1e6) / 1e6); }
   var clash = S.read('Shops').filter(function(s){ return s.id !== rec.id && lc(s.name) === lc(rec.name) && lc(s.branch) === lc(rec.branch); })[0];
   if(clash) throw UserError(clash.name + (clash.branch ? ' ' + clash.branch : '') + ' is already saved.');
   return S.lock(function(){ return upsert(S, 'Shops', stamp(rec, ex, S), ex); });
@@ -959,7 +987,7 @@ function saveExpense(req, me, S){
 
 function deleteRecord(req, me, S){
   var t = str(req.table), id = str(req.id);
-  if(['Shops','Products','Deliveries','Payments','Harvests','Expenses','CreditNotes','Standing'].indexOf(t) < 0) throw UserError('That cannot be deleted.');
+  if(['Shops','Products','Deliveries','Payments','Harvests','Expenses','CreditNotes','Standing','CashSales'].indexOf(t) < 0) throw UserError('That cannot be deleted.');
   var ex = findById(S, t, id); if(!ex) return { id: id };
   if(t === 'Deliveries' && S.read('CreditNotes').some(function(c){ return c.deliveryId === id; })) throw UserError('This invoice has a credit note. Delete the credit note first.');
   if(t === 'Shops' && (S.read('Deliveries').some(function(d){ return d.shopId === id; }) || S.read('Payments').some(function(p){ return p.shopId === id; })))
@@ -999,9 +1027,9 @@ var EMAIL_RE = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 function emailList(s){ return str(s, 2000).split(/[,;\s]+/).filter(Boolean); }
 function sendEmail(req, me, S){
   var kind = str(req.kind);
-  if(['delivery','invoice','statement','credit'].indexOf(kind) < 0) throw UserError('That cannot be emailed.');
-  var doc = kind === 'statement' ? null : findById(S, kind === 'credit' ? 'CreditNotes' : 'Deliveries', req.id);
-  if(kind !== 'statement' && !doc) throw UserError('That order no longer exists. Refresh and try again.');
+  if(['delivery','invoice','statement','credit','reminder'].indexOf(kind) < 0) throw UserError('That cannot be emailed.');
+  var doc = kind === 'statement' || kind === 'reminder' ? null : findById(S, kind === 'credit' ? 'CreditNotes' : 'Deliveries', req.id);
+  if(kind !== 'statement' && kind !== 'reminder' && !doc) throw UserError('That order no longer exists. Refresh and try again.');
   var shop = findById(S, 'Shops', doc ? doc.shopId : req.shopId);
   var to = emailList(req.to), cc = emailList(req.cc);
   if(!to.length) throw UserError('Add at least one email address.');
@@ -1020,6 +1048,7 @@ function sendEmail(req, me, S){
   S.insert('EmailLog', rec);
   // remember the address on the shop if it had none
   if(shop && !shop.email){ var u = {}; TABLES.Shops.forEach(function(h){ u[h] = shop[h]; }); u.email = to.join(', '); u.updatedAt = S.now(); S.update('Shops', 'id', shop.id, u); }
+  if(kind === 'reminder' && shop) S.insert('Reminders', { id: S.uuid(), shopId: shop.id, shop: shop.name + (shop.branch ? ' ' + shop.branch : ''), at: S.now(), channel: 'Email', level: String(Math.max(1, Math.min(3, Math.round(num(req.level) || 1)))), amount: String(r2(num(req.amount))), createdAt: S.now() });
   rec.quotaLeft = left;
   return rec;
 }
@@ -1154,6 +1183,43 @@ function saveCreditNote(req, me, S){
   });
 }
 
+// ---------- cash sales: walk-in buyers, roadside and market days ----------
+function saveCashSale(req, me, S){
+  var r = req.record || {}, ex = r.id ? findById(S, 'CashSales', r.id) : null;
+  if(r.id && !ex) throw UserError('That sale no longer exists.');
+  var prods = {}; S.read('Products').forEach(function(p){ prods[p.id] = p; });
+  var items = (Array.isArray(r.items) ? r.items : []).map(function(it){
+    var q = r2(Math.max(0, num(it.qty))); if(!(q > 0)) return null;
+    var p = prods[str(it.productId)];
+    if(!p){ var nm = str(it.name, 120); return nm ? { productId: '', name: nm, unit: '', size: '', qty: q, price: r2(Math.max(0, num(it.price))) } : null; }
+    return { productId: p.id, name: p.name, unit: p.unit, size: p.size, crop: p.crop, qty: q, price: r2(Math.max(0, num(it.price === '' || it.price == null ? p.price : it.price))) };
+  }).filter(Boolean);
+  if(!items.length) throw UserError('Type how many of at least one product.');
+  var total = r2(items.reduce(function(t, it){ return t + it.qty * it.price; }, 0));
+  return S.lock(function(){
+    var number = ex ? ex.number : '';
+    if(!number){
+      var n = Math.max(1, Math.round(num(readSettings(S).nextCashNo)));
+      S.read('CashSales').forEach(function(c){ var m = /(\d+)$/.exec(c.number || ''); if(m && Number(m[1]) >= n) n = Number(m[1]) + 1; });
+      number = 'CS-' + pad4(n); writeSetting(S, 'nextCashNo', String(n + 1));
+    }
+    var rec = { id: ex ? ex.id : S.uuid(), number: number, date: needDate(r.date, 'The sale'), items: JSON.stringify(items), total: String(total),
+      method: str(r.method, 40) || 'Cash', buyer: str(r.buyer, 120), notes: str(r.notes, 500) };
+    upsert(S, 'CashSales', stamp(rec, ex, S), ex);
+    var out = {}; for(var k in rec) out[k] = rec[k]; out.items = items; return out;
+  });
+}
+
+// ---------- payment reminders: a record of each one sent, so the next is firmer ----------
+function logReminder(req, me, S){
+  var shop = findById(S, 'Shops', req.shopId);
+  if(!shop) throw UserError('That shop no longer exists.');
+  var rec = { id: S.uuid(), shopId: shop.id, shop: shop.name + (shop.branch ? ' ' + shop.branch : ''), at: S.now(), channel: str(req.channel, 20) || 'WhatsApp',
+    level: String(Math.max(1, Math.min(3, Math.round(num(req.level) || 1)))), amount: String(r2(num(req.amount))), createdAt: S.now() };
+  S.lock(function(){ S.insert('Reminders', rec); });
+  return rec;
+}
+
 // ---------- repeat orders: the same order every week on set days ----------
 function saveStanding(req, me, S){
   var r = req.record || {}, ex = r.id ? findById(S, 'Standing', r.id) : null;
@@ -1203,7 +1269,7 @@ function bookRepeats(S, today, force){
 }
 
 var WRITE_ACTIONS = { saveShop: saveShop, saveProduct: saveProduct, savePrices: savePrices, saveDelivery: saveDelivery, savePayment: savePayment,
-  saveHarvest: saveHarvest, saveExpense: saveExpense, saveCreditNote: saveCreditNote, saveStanding: saveStanding, deleteRecord: deleteRecord, saveSettings: saveSettings, sendEmail: sendEmail };
+  saveHarvest: saveHarvest, saveExpense: saveExpense, saveCreditNote: saveCreditNote, saveCashSale: saveCashSale, logReminder: logReminder, saveStanding: saveStanding, deleteRecord: deleteRecord, saveSettings: saveSettings, sendEmail: sendEmail };
 
 function handle(req, S){
   try {
@@ -1376,6 +1442,10 @@ const SECTIONS = [
   { key:'shops', label:'Shops', icon:'shop', show: () => true },
   { key:'payments', label:'Payments', icon:'payments', show: () => true },
   { key:'picking', label:'Picking list', icon:'list', show: () => true },
+  { key:'route', label:'Delivery route', icon:'truck', show: () => true },
+  { key:'cash', label:'Cash sales', icon:'payments', show: () => true },
+  { key:'reminders', label:'Payment reminders', icon:'mail', show: () => true },
+  { key:'bestshops', label:'Best shops', icon:'shop', show: () => true },
   { key:'repeat', label:'Repeat orders', icon:'repeat', show: () => true },
   { key:'statements', label:'Statements', icon:'statements', show: () => true },
   { key:'stock', label:'Harvest & stock', icon:'crate', show: () => true },
@@ -1582,6 +1652,19 @@ const NAV_ICONS = {
   // a gear with a leaf in the middle
   settings: `<path d="M14 3h4l.7 3.3 2.4 1 2.8-1.9 2.8 2.8-1.9 2.8 1 2.4L29 14v4l-3.3.7-1 2.4 1.9 2.8-2.8 2.8-2.8-1.9-2.4 1-.7 3.2h-4l-.7-3.2-2.4-1-2.8 1.9-2.8-2.8 1.9-2.8-1-2.4L3 18v-4l3.3-.7 1-2.4-1.9-2.8 2.8-2.8 2.8 1.9 2.4-1z" fill="${NI.O}"/>
     <circle cx="16" cy="16" r="6" fill="${NI.C}"/><path d="M13.3 18.8c-.1-3.6 2-5.7 5.6-5.7.1 3.5-2.1 5.6-5.6 5.7z" fill="${NI.L}"/><path d="M13.3 18.8l3-3" stroke="${NI.G}" stroke-width="1.1"/>`,
+  // a winding road with a red map pin
+  route: `<path d="M6 29c2-5 9-4 10-9s-6-6-3-11" fill="none" stroke="${NI.B}" stroke-width="5" stroke-linecap="round"/><path d="M6 29c2-5 9-4 10-9s-6-6-3-11" fill="none" stroke="${NI.C}" stroke-width="1.2" stroke-dasharray="2 2.5" stroke-linecap="round"/>
+    <path d="M23 3.5a5.5 5.5 0 0 1 5.5 5.5c0 4.2-5.5 9.5-5.5 9.5S17.5 13.2 17.5 9A5.5 5.5 0 0 1 23 3.5z" fill="${NI.R}"/><circle cx="23" cy="9" r="2.1" fill="${NI.C}"/><circle cx="9" cy="6" r="2.4" fill="${NI.L}"/>`,
+  // pula notes with a cabbage on top
+  cash: `<rect x="3" y="12" width="24" height="13" rx="2" fill="${NI.G}" transform="rotate(-8 15 18.5)"/><rect x="5" y="14" width="24" height="13" rx="2" fill="#5FB35A" stroke="${NI.G}" stroke-width="1.2"/>
+    <circle cx="17" cy="20.5" r="3.6" fill="${NI.C}"/><path d="M16 22.4v-3.8h1.3c.8 0 1.2.4 1.2 1.1s-.4 1.1-1.2 1.1H16" fill="none" stroke="${NI.G}" stroke-width="1.1" stroke-linecap="round"/>
+    <circle cx="8" cy="10" r="4.6" fill="${NI.L}"/><path d="M5 9c2 .9 4 .9 6 0" stroke="${NI.G}" stroke-width="1.2" fill="none"/>`,
+  // a bell with a red dot
+  reminders: `<path d="M16 4.5c-4.8 0-8 3.6-8 8.3v5.4L5 22.5h22l-3-4.3v-5.4c0-4.7-3.2-8.3-8-8.3z" fill="${NI.Y}" stroke="${NI.B}" stroke-width="1.4" stroke-linejoin="round"/>
+    <path d="M12.5 24.5a3.5 3.5 0 0 0 7 0z" fill="${NI.B}"/><circle cx="24.5" cy="7" r="4.2" fill="${NI.R}"/><path d="M24.5 4.8v2.6M24.5 9.2v.1" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>`,
+  // a gold trophy with a leaf
+  bestshops: `<path d="M9 4h14v7a7 7 0 0 1-14 0z" fill="${NI.Y}" stroke="${NI.B}" stroke-width="1.4"/><path d="M9 6.5H5.5a4 4 0 0 0 4.2 6M23 6.5h3.5a4 4 0 0 1-4.2 6" fill="none" stroke="${NI.B}" stroke-width="1.6"/>
+    <path d="M14 18h4v4.5h-4z" fill="${NI.B}"/><rect x="9" y="22.5" width="14" height="5" rx="1.2" fill="${NI.W}"/><path d="M13.6 12.6c0-3 1.8-4.8 4.8-4.8 0 3-1.8 4.8-4.8 4.8z" fill="${NI.G}"/>`,
   // a farmer in a straw hat
   account: `<circle cx="16" cy="15" r="6" fill="#C98B5E"/><path d="M5 29c.8-5.5 5.4-8.5 11-8.5S26.2 23.5 27 29z" fill="${NI.G}"/><path d="M12.3 22v7M19.7 22v7" stroke="${NI.O}" stroke-width="1.4"/>
     <path d="M4 11.5c3.4-1.6 20.6-1.6 24 0-3 1.3-21 1.3-24 0z" fill="${NI.Y}"/><path d="M10.5 11c0-3.8 2.5-6.5 5.5-6.5s5.5 2.7 5.5 6.5" fill="${NI.Y}"/><path d="M10.6 9.3h10.8" stroke="${NI.R}" stroke-width="1.6"/>`
@@ -1839,19 +1922,21 @@ async function exportPDF(html, opts){
     if(total <= pagePx){
       pdf.addImage(canvas.toDataURL('image/jpeg', 0.97), 'JPEG', 0, 0, pw, total / pxPerPt);
     } else {
-      const safe = breaks.map(v => v * scale);
+      // phones can quietly draw a smaller picture than asked, so measure the real ratio
+      const k = total / h, safe = breaks.map(v => v * k);
       let start = 0, first = true;
       while(start < total - 1){
-        const maxEnd = Math.min(start + pagePx, total);
+        const pad = first ? 0 : 30 * pxPerPt;   // a top margin on the second page onwards
+        const maxEnd = Math.min(start + pagePx - pad, total);
         let end = safe.reduce((best, v) => (v > start && v <= maxEnd && v > best) ? v : best, start);
         if(end <= start) end = maxEnd;
-        if(total - start < 8 * scale) break; // only a blank sliver left
+        if(total - start < 8 * k) break; // only a blank sliver left
         const c = document.createElement('canvas');
         c.width = canvas.width; c.height = end - start;
         const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
         ctx.drawImage(canvas, 0, start, canvas.width, end - start, 0, 0, canvas.width, end - start);
         if(!first) pdf.addPage();
-        pdf.addImage(c.toDataURL('image/jpeg', 0.97), 'JPEG', 0, 0, pw, (end - start) / pxPerPt);
+        pdf.addImage(c.toDataURL('image/jpeg', 0.97), 'JPEG', 0, pad / pxPerPt, pw, (end - start) / pxPerPt);
         first = false; start = end;
       }
     }
@@ -2032,11 +2117,11 @@ route('home', (v) => {
       <a class="tile" href="#/payments/new">${navIcon('payments')}<b>Payment received</b><span>A shop paid</span></a>
       <a class="tile" href="#/expenses/new">${navIcon('expenses')}<b>Add expense</b><span>Seed, fertiliser, diesel…</span></a>
     </div>
-    <div class="card mt"><div class="vrow"><h2>To deliver${todo.length ? ' (' + todo.length + ')' : ''}</h2>${todo.length ? '<a class="btn sm ghost" href="#/picking">Picking list</a>' : ''}</div>
+    <div class="card mt"><div class="vrow"><h2>To deliver${todo.length ? ' (' + todo.length + ')' : ''}</h2>${todo.length ? '<div class="btnrow" style="flex:none;gap:6px"><a class="btn sm ghost" href="#/picking">Picking list</a><a class="btn sm ghost" href="#/route">Route</a></div>' : ''}</div>
       ${todo.length ? `<div class="list flat">${todo.slice(0, 8).map(d => `<a class="item" href="#/orders/${d.id}"><div class="main"><div class="t">${esc(d.shop)}${d.branch ? ' <span class="muted">' + esc(d.branch) + '</span>' : ''}</div><div class="s">${esc(fmtDate(d.date))} · ${esc(d.items.map(i => qtyText(i.ordered) + ' ' + i.name).join(', '))}</div></div><div class="r">${orderChip(d)}</div></a>`).join('')}</div>` : '<p class="muted">No orders waiting.</p>'}
       ${short.length ? `<div class="notice bad mt">Not enough in stock for orders waiting: ${short.map(x => esc(x.p.name) + ' (need ' + qtyText(x.ordered) + ', have ' + qtyText(Math.max(0, x.inStock)) + ')').join(', ')}.</div>` : ''}
     </div>
-    ${late.length ? `<div class="card"><h2>Overdue</h2><div class="list flat">${late.map(x => `<a class="item" href="#/shops/${x.shop.id}"><div class="main"><div class="t">${esc(shopName(x.shop))}</div><div class="s">${moneyShort(x.balance)} owed in total</div></div><div class="r"><div class="amt" style="color:var(--bad)">${money(x.overdue)}</div></div></a>`).join('')}</div></div>` : ''}
+    ${late.length ? `<div class="card"><div class="vrow"><h2>Overdue</h2><a class="btn sm ghost" href="#/reminders">Send reminders</a></div><div class="list flat">${late.map(x => `<a class="item" href="#/shops/${x.shop.id}"><div class="main"><div class="t">${esc(shopName(x.shop))}</div><div class="s">${moneyShort(x.balance)} owed in total</div></div><div class="r"><div class="amt" style="color:var(--bad)">${money(x.overdue)}</div></div></a>`).join('')}</div></div>` : ''}
     <div class="card"><h2>Sales and expenses, last 6 months</h2>
       <div class="bars">${series.map(x => `<div class="bcol" title="${esc(monthName(x.m))}: sales ${money(x.s)}, expenses ${money(x.e)}"><div class="bpair"><div class="b s" style="height:${Math.round(x.s / top * 100)}%"></div><div class="b e" style="height:${Math.round(x.e / top * 100)}%"></div></div><div class="bl">${esc(new Date(Number(x.m.slice(0,4)), Number(x.m.slice(5,7)) - 1, 1).toLocaleDateString('en-GB', { month: 'short' }))}</div></div>`).join('')}</div>
       <div class="legend"><span><i class="s"></i>Sales</span><span><i class="e"></i>Expenses</span></div>
@@ -2330,7 +2415,7 @@ function shopForm(v, id){
       <div class="btnrow mt"><button class="btn orange" id="hSave">Save</button>${s ? '<button class="btn danger" id="hDel">Delete</button>' : ''}</div>
     </div>`;
   $('#hSave').onclick = e => busy(e.currentTarget, 'Saving…', async () => {
-    const res = await call('saveShop', { record: { id: s && s.id, name: val('hName'), branch: val('hBranch'), contact: val('hContact'), phone: val('hPhone'), email: val('hEmail'), address: val('hAddr'), terms: val('hTerms'), active: val('hActive') === 'Not buying now' ? 'no' : 'yes', notes: val('hNotes') } });
+    const res = await call('saveShop', { record: { id: s && s.id, name: val('hName'), branch: val('hBranch'), contact: val('hContact'), phone: val('hPhone'), email: val('hEmail'), address: val('hAddr'), terms: val('hTerms'), active: val('hActive') === 'Not buying now' ? 'no' : 'yes', notes: val('hNotes'), lat: FORM_SPOT.spot ? FORM_SPOT.spot.lat : '', lng: FORM_SPOT.spot ? FORM_SPOT.spot.lng : '' } });
     if(!res.ok) return toast(res.message, true);
     toast(s ? 'Saved.' : 'Shop added. Set its prices next.');
     go(s ? '#/shops/' + s.id : '#/shops/' + res.record.id + '/prices');
@@ -2938,6 +3023,263 @@ shopView = function(v, id){
   if(btns) btns.insertAdjacentHTML('beforeend', `<a class="btn ghost" href="${rs.length ? '#/repeat/' + rs[0].id : '#/repeat/new?shop=' + id}">${icon('repeat','style="width:16px;height:16px"')} ${rs.length ? 'Repeat order: ' + esc(daysText(rs[0].days)) : 'Set up a repeat order'}</a>`);
 };
 
+// ===================== CASH SALES =====================
+const cashOf = (from, to) => (state.data.CashSales || []).filter(c => c.date >= from && c.date <= to);
+route('cash', (v, p, q) => {
+  if(p[0] === 'new') return cashForm(v);
+  if(p[0]) return cashView(v, p[0]);
+  const m = UI.seg.cashM || thisMonth(), months = [thisMonth(), addMonths(thisMonth(), -1), addMonths(thisMonth(), -2)];
+  const list = (state.data.CashSales || []).filter(c => m === 'all' || monthOf(c.date) === m).sort((a, b) => b.date.localeCompare(a.date) || b.number.localeCompare(a.number));
+  const today = cashOf(todayISO(), todayISO()).reduce((t, c) => t + c.total, 0);
+  v.innerHTML = head('Cash sales', null, `<a class="btn orange fab" href="#/cash/new">${icon('plus','style="width:18px;height:18px"')} New sale</a>`) + `
+    <p class="muted" style="margin-top:-6px">For walk-in buyers, the roadside and market days. It comes out of stock and counts in sales, with no invoice.</p>
+    <div class="kpis"><div class="kpi"><div class="l">Sold today</div><div class="v">${money(today)}</div><div class="d">${cashOf(todayISO(), todayISO()).length} sales</div></div><div class="kpi"><div class="l">${m === 'all' ? 'All time' : esc(monthName(m))}</div><div class="v">${moneyShort(list.reduce((t, c) => t + c.total, 0))}</div><div class="d">${list.length} sales</div></div></div>
+    <div class="toolbar mt">${segBar('cseg2', months.map(x => [x, new Date(Number(x.slice(0,4)), Number(x.slice(5,7)) - 1, 1).toLocaleDateString('en-GB', { month: 'short', year: '2-digit' })]).concat([['all', 'All']]), m)}</div>
+    ${list.length ? `<div class="list">${list.map(c => `<a class="item" href="#/cash/${c.id}"><div class="main"><div class="t">${esc(c.items.map(i => qtyText(i.qty) + ' ' + i.name).join(', '))}</div><div class="s">${esc(c.number)} · ${esc(fmtDate(c.date))} · ${esc(c.method)}${c.buyer ? ' · ' + esc(c.buyer) : ''}</div></div><div class="r"><div class="amt">${money(c.total)}</div></div></a>`).join('')}</div>` : '<div class="empty"><b>No cash sales</b>Tap New sale when someone buys at the farm.</div>'}`;
+  $$('#cseg2 button').forEach(b => b.onclick = () => { UI.seg.cashM = b.dataset.k; render(); });
+});
+function cashForm(v){
+  const prods = activeProducts(), st = farmStock(), methods = settingList('paymentMethods');
+  if(!prods.length) return v.innerHTML = head('New sale', '#/cash') + '<div class="card"><p>Add your products first.</p><a class="btn orange" href="#/products/new">Add a product</a></div>';
+  const meth = methods.includes('Cash') ? 'Cash' : methods[0] || 'Cash';
+  v.innerHTML = head('New cash sale', '#/cash') + `
+    <div class="card">
+      <div class="olines">${prods.map(p => `<div class="oline" data-p="${p.id}"><div class="on"><b>${esc(p.name)}</b><span>${esc(p.unit + (p.size ? ' ' + p.size : ''))} · ${qtyText((st[p.id] || {}).inStock || 0)} in stock</span></div><input class="input oq" type="number" inputmode="decimal" min="0" step="any" placeholder="0" aria-label="How many ${esc(p.name)}"><div class="op"><span>P</span><input class="input opr" type="number" inputmode="decimal" min="0" step="0.01" value="${esc(p.price)}" aria-label="Price"></div></div>`).join('')}</div>
+      <div class="ototal">Total <b id="csTotal">P0.00</b></div>
+      <div class="field"><label for="csMethod">Paid by</label><input id="csMethod" type="text" value="${esc(meth)}">${chipRow('csChips', methods, meth)}</div>
+      <div class="grid g2">${fInput('csDate', 'Date', todayISO(), { type: 'date' })}${fInput('csBuyer', 'Buyer (optional)', '', { ph: 'e.g. Mma Kgosi, or Market day' })}</div>
+      <div class="btnrow mt"><button class="btn orange" id="csSave">Save sale</button></div>
+    </div>`;
+  wireChips('csChips', 'csMethod');
+  const read = () => $$('.oline[data-p]').map(l => ({ productId: l.dataset.p, qty: l.querySelector('.oq').value, price: l.querySelector('.opr').value })).filter(x => Number(x.qty) > 0);
+  const sum = () => $('#csTotal').textContent = money(read().reduce((t, x) => t + Number(x.qty) * Number(x.price || 0), 0));
+  $$('.oline input').forEach(i => i.addEventListener('input', sum));
+  $('#csSave').onclick = e => busy(e.currentTarget, 'Saving…', async () => {
+    const items = read(); if(!items.length) return toast('Type how many of at least one product.', true);
+    const res = await call('saveCashSale', { record: { items, date: val('csDate'), method: val('csMethod'), buyer: val('csBuyer') } });
+    if(!res.ok) return toast(res.message, true);
+    toast('Sale ' + res.record.number + ' saved: ' + money(res.record.total) + '.');
+    go('#/cash/' + res.record.id);
+  });
+}
+function receiptText(c){
+  return `BMES Farm receipt ${c.number}\n${fmtDate(c.date)}\n\n` + c.items.map(i => `${qtyText(i.qty)} x ${i.name}${i.unit ? ' (' + i.unit + (i.size ? ' ' + i.size : '') + ')' : ''} @ ${money(i.price)} = ${money(i.qty * i.price)}`).join('\n') + `\n\nTotal: ${money(c.total)}\nPaid by ${c.method}\n\nThank you for buying from BMES Farm!\n${state.settings.phone || ''}`;
+}
+function cashView(v, id){
+  const c = (state.data.CashSales || []).find(x => x.id === id);
+  if(!c) return v.innerHTML = head('Sale', '#/cash') + '<div class="notice bad">That sale was not found.</div>';
+  v.innerHTML = head('Sale ' + c.number, '#/cash') + `
+    <div class="card receipt"><img src="${LOGO}" alt="" style="width:74px;height:74px;display:block;margin:0 auto 6px"><div class="rc-h">BMES Farm receipt</div><div class="rc-s">${esc(c.number)} · ${esc(fmtDate(c.date))}${c.buyer ? ' · ' + esc(c.buyer) : ''}</div>
+      ${c.items.map(i => `<div class="rc-l"><span>${qtyText(i.qty)} × ${esc(i.name)}<small>${i.unit ? esc(i.unit + (i.size ? ' ' + i.size : '')) + ' · ' : ''}${money(i.price)} each</small></span><b>${money(i.qty * i.price)}</b></div>`).join('')}
+      <div class="rc-t"><span>Total</span><b>${money(c.total)}</b></div><div class="rc-s">Paid by ${esc(c.method)}</div></div>
+    <div class="btnrow"><button class="btn wa" id="rcWa">${icon('wa','style="width:18px;height:18px"')} Send receipt</button><button class="btn danger" id="rcDel">Delete</button></div>`;
+  $('#rcWa').onclick = () => shareText(receiptText(c));
+  $('#rcDel').onclick = e => confirmDelete('CashSales', c.id, 'sale ' + c.number, '#/cash')(e.currentTarget);
+}
+// cash sales count in the dashboard's sales
+const _home5 = ROUTES.home;
+route('home', (v, p, q) => {
+  _home5(v, p, q);
+  const m = thisMonth(), cs = cashOf(m + '-01', monthEnd(m)), t = cs.reduce((a, c) => a + c.total, 0);
+  if(!t) return;
+  const k = $$('#view .kpi')[0], k4 = $$('#view .kpi')[3];
+  if(k){ const vEl = k.querySelector('.v'), base = state.data.Deliveries.filter(d => d.status === 'Delivered' && monthOf(d.date) === m).reduce((a, d) => a + d.total, 0); vEl.textContent = moneyShort(base + t); k.querySelector('.d').textContent += ', ' + moneyShort(t) + ' cash'; }
+  if(k4){ const exp = state.data.Expenses.filter(e => monthOf(e.date) === m).reduce((a, e) => a + e.amount, 0), base = state.data.Deliveries.filter(d => d.status === 'Delivered' && monthOf(d.date) === m).reduce((a, d) => a + d.total, 0), pr = base + t - exp; const vEl = k4.querySelector('.v'); vEl.textContent = moneyShort(pr); vEl.style.color = pr < 0 ? 'var(--bad)' : 'var(--good)'; }
+});
+
+// ===================== PAYMENT REMINDERS =====================
+function overdueShops(){
+  const L = farmLedger(), t = todayISO();
+  return state.data.Shops.map(s => {
+    const late = state.data.Deliveries.filter(d => d.shopId === s.id && d.status === 'Delivered' && (L.deliveries[d.id] || {}).overdue).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+    if(!late.length) return null;
+    const amount = late.reduce((a, d) => a + L.deliveries[d.id].balance, 0), days = daysBetween(late[0].dueDate, t);
+    const sent = (state.data.Reminders || []).filter(r => r.shopId === s.id && String(r.at).slice(0, 10) >= late[0].dueDate).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+    return { s, late, amount, days, sent, level: Math.min(3, sent.length + 1) };
+  }).filter(Boolean).sort((a, b) => b.days - a.days);
+}
+function reminderText(o){
+  const st = state.settings;
+  return String(st['remind' + o.level] || '').replace(/\{(\w+)\}/g, (m0, k) => ({ shop: shopName(o.s), amount: money(o.amount), days: o.days, phone: st.phone,
+    invoices: o.late.map(d => d.number + ' ' + money(farmLedger().deliveries[d.id].balance)).join(', '),
+    bank: `${st.bankName}, ${st.bankAccountName}, account ${st.bankAccountNo}, branch ${st.bankBranch}` })[k] ?? m0);
+}
+route('reminders', (v) => {
+  const list = overdueShops(), lvl = ['', 'Friendly', 'Firmer', 'Final'];
+  v.innerHTML = head('Payment reminders') + `
+    <p class="muted" style="margin-top:-6px">Shops with invoices past their payment days. Each reminder you send is firmer than the last: friendly, then firmer, then final. You can change the wording in Settings.</p>
+    ${list.length ? list.map(o => `<div class="card remcard">
+      <div class="vrow"><div><b style="font-size:16px">${esc(shopName(o.s))}</b><div class="small muted">${o.late.length} invoice${o.late.length === 1 ? '' : 's'} late, the oldest by ${o.days} day${o.days === 1 ? '' : 's'}</div></div><div class="amt" style="color:var(--bad);font-size:18px">${money(o.amount)}</div></div>
+      <div class="small" style="margin:8px 0">${o.sent.length ? `Last reminder ${esc(fmtDate(String(o.sent[0].at).slice(0, 10)))} by ${esc(o.sent[0].channel)} (${o.sent.length} sent).` : 'No reminder sent yet.'} Next: <span class="chip ${o.level === 3 ? 'bad' : o.level === 2 ? 'warn' : 'info'}">${lvl[o.level]}</span></div>
+      <div class="btnrow"><button class="btn wa" data-rwa="${o.s.id}">${icon('wa','style="width:18px;height:18px"')} WhatsApp</button><a class="btn" href="#/email?kind=reminder&shop=${o.s.id}">${icon('mail','style="width:16px;height:16px"')} Email</a>${o.s.phone ? `<a class="btn ghost" href="tel:${esc(o.s.phone)}">Call</a>` : ''}<a class="btn ghost" href="#/shops/${o.s.id}/statement">Statement</a></div>
+    </div>`).join('') : '<div class="empty"><b>Nobody is overdue</b>Shops show here once an invoice passes its payment days.</div>'}`;
+  $$('[data-rwa]').forEach(b => b.onclick = () => busy(b, '…', async () => {
+    const o = list.find(x => x.s.id === b.dataset.rwa);
+    await shareText(reminderText(o));
+    const r = await call('logReminder', { shopId: o.s.id, level: o.level, amount: o.amount, channel: 'WhatsApp' });
+    if(r.ok) render();
+  }));
+});
+// reminders by email: the message plus this month's statement attached
+const _emailRoute = ROUTES.email;
+route('email', (v, p, q) => {
+  if(q.kind !== 'reminder') return _emailRoute(v, p, q);
+  const o = overdueShops().find(x => x.s.id === q.shop);
+  if(!o) return go('#/reminders');
+  const s = state.settings, stm = statementData(o.s, thisMonth());
+  v.innerHTML = head('Email a reminder', '#/reminders') + `
+    <div class="card">
+      ${fInput('mTo', 'To', o.s.email || '', { type: 'email', attrs: 'multiple' })}
+      ${fInput('mCc', 'Copy to (optional)', s.emailCc, { type: 'email', attrs: 'multiple' })}
+      ${fInput('mSub', 'Subject', (o.level === 3 ? 'Final reminder' : o.level === 2 ? 'Second reminder' : 'Payment reminder') + ': ' + money(o.amount) + ' overdue, BMES Farm')}
+      ${fArea('mBody', 'Message', reminderText(o), { rows: 9 })}
+      <label class="check"><input type="checkbox" id="mAtt" checked> Attach their statement for ${esc(monthName(thisMonth()))}</label>
+      <div class="btnrow mt"><button class="btn orange" id="mSend">${icon('mail','style="width:16px;height:16px"')} Send</button></div>
+    </div>`;
+  $('#mSend').onclick = e => busy(e.currentTarget, 'Sending…', async () => {
+    if(!val('mTo')) return toast("Add the shop's email address.", true);
+    let atts = [];
+    if($('#mAtt').checked){ const pdf = stmtPdf(stm), b64 = await exportPDF(statementHTML(stm, s), Object.assign({}, pdf, { returnBase64: true })); if(!b64) return; atts = [{ name: pdf.filename, mime: 'application/pdf', data: b64 }]; }
+    const res = await call('sendEmail', { kind: 'reminder', shopId: o.s.id, level: o.level, amount: o.amount, to: val('mTo'), cc: val('mCc'), subject: val('mSub'), body: $('#mBody').value, attachments: atts });
+    if(!res.ok) return toast(res.message, true);
+    toast('Reminder sent to ' + val('mTo') + '.');
+    go('#/reminders');
+  });
+});
+
+// ===================== BEST SHOPS =====================
+function shopScores(from, to){
+  const today = todayISO();
+  return state.data.Shops.map(s => {
+    const dels = state.data.Deliveries.filter(d => d.shopId === s.id && d.status === 'Delivered').sort((a, b) => a.date.localeCompare(b.date) || a.number.localeCompare(b.number));
+    const pays = state.data.Payments.filter(p => p.shopId === s.id).sort((a, b) => a.date.localeCompare(b.date));
+    const cns = (state.data.CreditNotes || []).filter(c => c.shopId === s.id);
+    // when was each invoice paid off? (oldest first, the same way the app applies payments)
+    const credit = {}; cns.forEach(c => { if(c.deliveryId) credit[c.deliveryId] = (credit[c.deliveryId] || 0) + c.total; });
+    let pi = 0, left = 0, leftDate = '';
+    const paidOn = {};
+    dels.forEach(d => {
+      let need = Math.max(0, d.total - (credit[d.id] || 0));
+      while(need > 0.005){
+        if(left <= 0.005){ if(pi >= pays.length) break; left = pays[pi].amount; leftDate = pays[pi].date; pi++; }
+        const use = Math.min(left, need); need -= use; left -= use;
+      }
+      if(need <= 0.005) paidOn[d.id] = leftDate || d.date;
+    });
+    const inP = dels.filter(d => d.date >= from && d.date <= to);
+    if(!inP.length) return null;
+    const bought = inP.reduce((t, d) => t + d.total, 0) - cns.filter(c => c.date >= from && c.date <= to).reduce((t, c) => t + c.total, 0);
+    let paidVal = 0, normVal = 0;
+    inP.forEach(d => d.items.forEach(it => { const pr = prodById(it.productId); if(pr && Number(pr.price) > 0){ paidVal += it.qty * it.price; normVal += it.qty * Number(pr.price); } }));
+    const done = inP.filter(d => paidOn[d.id]), open = inP.filter(d => !paidOn[d.id]);
+    const days = done.length ? Math.round(done.reduce((t, d) => t + Math.max(0, daysBetween(d.date, paidOn[d.id])), 0) / done.length) : null;
+    const returned = cns.filter(c => c.date >= from && c.date <= to).reduce((t, c) => t + c.total, 0);
+    const rated = inP.filter(d => Number(d.rating) > 0);
+    const L = farmLedger(), lateAmt = inP.reduce((t, d) => t + ((L.deliveries[d.id] || {}).overdue ? L.deliveries[d.id].balance : 0), 0);
+    return { s, lateAmt, bought, count: inP.length, priceIdx: normVal ? paidVal / normVal * 100 : null, days, open: open.length, terms: Number(s.terms), returnsPct: bought + returned > 0 ? returned / (bought + returned) * 100 : 0,
+      rating: rated.length ? rated.reduce((t, d) => t + Number(d.rating), 0) / rated.length : null };
+  }).filter(Boolean).sort((a, b) => b.bought - a.bought);
+}
+route('bestshops', (v) => {
+  const per = UI.seg.best || 'q', t = todayISO();
+  const from = per === 'q' ? isoOf(new Date(parseISO(t).getTime() - 90 * 86400000)) : per === 'y' ? t.slice(0, 4) + '-01-01' : '0000-01-01';
+  const list = shopScores(from, t), top = Math.max(1, ...list.map(x => x.bought));
+  const payChipB = x => x.days === null ? '<span class="chip">No invoice paid yet</span>' : `<span class="chip ${x.days <= x.terms ? 'good' : x.days <= x.terms + 14 ? 'warn' : 'bad'}">Usually pays in ${x.days} days</span>`;
+  v.innerHTML = head('Best shops') + `
+    <div class="toolbar">${segBar('bseg', [['q','Last 3 months'],['y','This year'],['all','All time']], per)}</div>
+    <p class="muted">Ranked by how much they bought. Price is what they pay compared with your normal prices (100% = normal).</p>
+    ${list.length ? list.map((x, i) => `<a class="card bestcard" href="#/shops/${x.s.id}">
+      <div class="vrow"><div class="rank">${i + 1}</div><div style="flex:1;min-width:0"><b>${esc(shopName(x.s))}</b><div class="small muted">${x.count} deliveries${x.open ? ', ' + x.open + ' not paid yet' : ''}</div></div><div class="amt">${moneyShort(x.bought)}</div></div>
+      <div class="cbar"><i class="s" style="width:${Math.round(x.bought / top * 100)}%"></i></div>
+      <div class="chips" style="margin-top:8px">${payChipB(x)}${x.lateAmt > 0.005 ? `<span class="chip bad">${money(x.lateAmt)} overdue</span>` : ''}${x.priceIdx !== null ? `<span class="chip ${x.priceIdx >= 100 ? 'good' : x.priceIdx >= 92 ? 'info' : 'warn'}">Price ${Math.round(x.priceIdx)}%</span>` : ''}${x.returnsPct >= 0.5 ? `<span class="chip ${x.returnsPct > 5 ? 'bad' : 'warn'}">Returns ${x.returnsPct.toFixed(1)}%</span>` : ''}${x.rating !== null ? `<span class="chip">★ ${x.rating.toFixed(1)}</span>` : ''}</div>
+    </a>`).join('') : '<div class="empty"><b>No deliveries in this period</b></div>'}`;
+  $$('#bseg button').forEach(b => b.onclick = () => { UI.seg.best = b.dataset.k; render(); });
+});
+
+// ===================== DELIVERY ROUTE =====================
+const kmBetween = (a, b) => { const R = 6371, r = x => x * Math.PI / 180, dLa = r(b.lat - a.lat), dLo = r(b.lng - a.lng); const h = Math.sin(dLa / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(dLo / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
+function hereNow(){
+  return new Promise((res, rej) => {
+    if(!navigator.geolocation) return rej(new Error('This phone cannot share its location.'));
+    navigator.geolocation.getCurrentPosition(p => res({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }), () => rej(new Error('Location is off or not allowed. Allow location for this app in the phone settings.')), { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 });
+  });
+}
+// a pasted Google Maps link or "lat, lng"
+function spotFromText(t){
+  t = String(t || ''); let m = /@(-?\d+\.\d+),(-?\d+\.\d+)/.exec(t) || /[?&](?:q|query|ll|destination)=(-?\d+\.\d+)(?:,|%2C)\s*(-?\d+\.\d+)/.exec(t) || /^\s*(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)\s*$/.exec(t) || /!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/.exec(t);
+  return m ? { lat: Number(m[1]), lng: Number(m[2]) } : null;
+}
+route('route', (v) => {
+  const t = todayISO(), tm = isoOf(new Date(parseISO(t).getTime() + 86400000)), day = UI.routeDay || t, s = state.settings;
+  const orders = state.data.Deliveries.filter(d => d.status === 'Ordered' && d.date <= day && (d.date === day || d.date >= t || true)).filter(d => d.date === day || d.date < day);
+  const byShop = {}; orders.forEach(d => { (byShop[d.shopId] = byShop[d.shopId] || []).push(d); });
+  const shops = Object.keys(byShop).map(id => shopById(id)).filter(Boolean);
+  const farm = s.farmLat ? { lat: Number(s.farmLat), lng: Number(s.farmLng) } : null;
+  const withSpot = shops.filter(x => x.lat), noSpot = shops.filter(x => !x.lat);
+  // nearest shop next, starting from the farm
+  const ordered = []; let at = farm || (withSpot[0] ? { lat: Number(withSpot[0].lat), lng: Number(withSpot[0].lng) } : null); const pool = withSpot.slice();
+  while(pool.length){ let bi = 0, bd = Infinity; pool.forEach((x, i) => { const d = kmBetween(at, { lat: Number(x.lat), lng: Number(x.lng) }); if(d < bd){ bd = d; bi = i; } }); const nx = pool.splice(bi, 1)[0]; ordered.push({ shop: nx, km: bd }); at = { lat: Number(nx.lat), lng: Number(nx.lng) }; }
+  const stops = ordered.map(o => o.shop.lat + ',' + o.shop.lng).concat(noSpot.map(x => shopName(x) + (x.address ? ' ' + x.address : '') + ', Botswana'));
+  const total = ordered.reduce((a, o) => a + (isFinite(o.km) ? o.km : 0), 0);
+  let url = '';
+  if(stops.length){
+    const dest = farm ? farm.lat + ',' + farm.lng : stops[stops.length - 1], way = farm ? stops : stops.slice(0, -1);
+    url = 'https://www.google.com/maps/dir/?api=1&travelmode=driving' + (farm ? '&origin=' + encodeURIComponent(farm.lat + ',' + farm.lng) : '') + '&destination=' + encodeURIComponent(dest) + (way.length ? '&waypoints=' + encodeURIComponent(way.slice(0, 9).join('|')) : '');
+  }
+  v.innerHTML = head('Delivery route') + `
+    <div class="toolbar">${segBar('rtd', [[t, 'Today'], [tm, 'Tomorrow']], day)}<input class="input" type="date" id="rtDate" value="${esc(day)}" style="flex:0 1 170px"></div>
+    ${!farm ? `<div class="notice">Save where the farm is so the route starts and ends there. <button class="linkbtn" id="rtFarm">Use where I am now (at the farm)</button></div>` : ''}
+    ${shops.length ? `<div class="card"><h2>${shops.length} stop${shops.length === 1 ? '' : 's'}${total ? ', about ' + Math.round(total * 1.3) + ' km' : ''}</h2>
+      <ol class="stops">${ordered.map(o => `<li><b>${esc(shopName(o.shop))}</b><span>${esc(byShop[o.shop.id].map(d => d.items.map(i => qtyText(i.ordered || i.qty) + ' ' + i.name).join(', ')).join('; '))}</span>${o.shop.phone ? `<a href="tel:${esc(o.shop.phone)}">${esc(o.shop.phone)}</a>` : ''}</li>`).join('')}
+        ${noSpot.map(x => `<li class="nospot"><b>${esc(shopName(x))}</b><span>No map spot saved, so Google Maps will search for the name. <a href="#/shops/${x.id}/edit">Save its spot</a></span></li>`).join('')}</ol>
+      ${stops.length > (farm ? 9 : 10) ? '<p class="small muted">Google Maps takes 9 stops at a time, so the last ones are left off. Do them after.</p>' : ''}
+      <a class="btn orange" href="${esc(url)}" target="_blank" rel="noopener" style="width:100%;margin-top:8px">Open the route in Google Maps</a></div>`
+      : `<div class="empty"><b>No deliveries for ${day === t ? 'today' : day === tm ? 'tomorrow' : esc(fmtDate(day))}</b></div>`}`;
+  $$('#rtd button').forEach(b => b.onclick = () => { UI.routeDay = b.dataset.k; render(); });
+  $('#rtDate').onchange = () => { if(val('rtDate')){ UI.routeDay = val('rtDate'); render(); } };
+  if($('#rtFarm')) $('#rtFarm').onclick = e => busy(e.currentTarget, 'Finding you…', async () => {
+    try { const h = await hereNow(); const r = await call('saveSettings', { settings: { farmLat: String(h.lat.toFixed(6)), farmLng: String(h.lng.toFixed(6)) } }); if(!r.ok) return toast(r.message, true); toast('Farm spot saved.'); render(); }
+    catch(err){ toast(err.message, true); }
+  });
+});
+// map spot on the shop form
+const FORM_SPOT = { spot: null };
+const _shopForm = shopForm;
+shopForm = function(v, id){
+  _shopForm(v, id);
+  const s = id ? shopById(id) : null; FORM_SPOT.spot = s && s.lat ? { lat: Number(s.lat), lng: Number(s.lng) } : null;
+  const box = document.createElement('div'); box.className = 'field';
+  const draw = () => { const spot = FORM_SPOT.spot; box.innerHTML = `<label>Map spot (for the delivery route)</label>
+    <div class="small" id="spTxt" style="margin-bottom:6px">${spot ? `Saved: <a href="https://www.google.com/maps?q=${spot.lat},${spot.lng}" target="_blank" rel="noopener">see it on the map</a>` : 'Not saved yet.'}</div>
+    <div class="btnrow"><button type="button" class="btn ghost sm" id="spHere">Use where I am now</button>${spot ? '<button type="button" class="btn ghost sm" id="spClear">Remove</button>' : ''}</div>
+    <input class="input" id="spLink" placeholder="…or paste a Google Maps link to the shop" style="margin-top:8px">
+    <div class="hint">Easiest: tap "Use where I am now" while standing at the shop on a delivery.</div>`; };
+  const wire = () => {
+    $('#spHere').onclick = e => busy(e.currentTarget, 'Finding you…', async () => { try { FORM_SPOT.spot = await hereNow(); draw(); wire(); toast('Spot set. Tap Save to keep it.'); } catch(err){ toast(err.message, true); } });
+    if($('#spClear')) $('#spClear').onclick = () => { FORM_SPOT.spot = null; draw(); wire(); };
+    $('#spLink').oninput = () => { const x = spotFromText(val('spLink')); if(x){ FORM_SPOT.spot = x; draw(); wire(); toast('Spot read from the link. Tap Save to keep it.'); } else if(val('spLink').length > 20) $('#spTxt').textContent = "Couldn't read a spot from that link. In Google Maps, press and hold on the shop, then copy the numbers or share the link."; };
+  };
+  draw();
+  const notes = $('#hNotes'); if(notes) notes.closest('.field').before(box); else return;
+  wire();
+};
+// settings: reminder wording and the farm's map spot
+const _settings5 = ROUTES.settings;
+route('settings', (v, p, q) => {
+  _settings5(v, p, q);
+  const s = state.settings, A = (k, label, o) => fArea('st_' + k, label, s[k], o);
+  const box = document.createElement('div');
+  box.innerHTML = `<div class="card"><h2>Payment reminder wording</h2>
+      ${A('remind1', 'First reminder (friendly)', { rows: 5 })}${A('remind2', 'Second reminder (firmer)', { rows: 5 })}${A('remind3', 'Final reminder', { rows: 5 })}
+      <p class="small muted" style="margin-top:-4px">{shop}, {amount}, {invoices}, {days}, {bank} and {phone} fill in by themselves.</p></div>
+    <div class="card"><h2>Where the farm is</h2><p class="small" style="margin-top:0">${s.farmLat ? `Saved: <a href="https://www.google.com/maps?q=${esc(s.farmLat)},${esc(s.farmLng)}" target="_blank" rel="noopener">see it on the map</a>. Delivery routes start and end here.` : 'Not saved yet. Delivery routes start and end here.'}</p><button type="button" class="btn ghost" id="stFarmHere">Use where I am now (at the farm)</button></div>`;
+  const btns = $('#stSave').closest('.btnrow'); [...box.children].forEach(c => btns.before(c));
+  $('#stFarmHere').onclick = e => busy(e.currentTarget, 'Finding you…', async () => {
+    try { const h = await hereNow(); const r = await call('saveSettings', { settings: { farmLat: String(h.lat.toFixed(6)), farmLng: String(h.lng.toFixed(6)) } }); if(!r.ok) return toast(r.message, true); toast('Farm spot saved.'); render(); }
+    catch(err){ toast(err.message, true); }
+  });
+});
+
 // ---------- demo data: a few months of a vegetable farm supplying shops ----------
 function seedDemo(){
   const db = { v: 1 };
@@ -2992,6 +3334,11 @@ function seedDemo(){
   [dl[2], dl[7]].filter(Boolean).forEach((d, i) => { const it = JSON.parse(d.items)[0]; H('saveCreditNote', { record: { deliveryId: d.id, date: d.date, reason: i ? 'Wilted on arrival' : 'Soft heads', items: [{ productId: it.productId, name: it.name, qty: Math.max(1, Math.round(it.qty / 5)) }] } }); });
   H('saveStanding', { record: { shopId: shops[0].id, days: [2, 5], items: [{ productId: prods[0].id, qty: 40 }, { productId: prods[1].id, qty: 30 }, { productId: prods[3].id, qty: 8 }], notes: 'Deliver before 8' } });
   H('saveStanding', { record: { shopId: shops[1].id, days: [1], items: [{ productId: prods[2].id, qty: 25 }, { productId: prods[4].id, qty: 6 }] } });
+  // map spots around Gaborone, the farm's spot, some cash sales and a reminder already sent
+  [[-24.6560, 25.8180], [-24.6410, 25.9300], [-24.5550, 25.9180], [-24.6730, 25.9620], [-24.6260, 25.8540]].forEach(([la, ln], i) => { const sh = S.read('Shops')[i]; if(sh) H('saveShop', { record: Object.assign({}, sh, { lat: la, lng: ln }) }); });
+  H('saveSettings', { settings: { farmLat: '-24.5770', farmLng: '25.7930' } });
+  for(let n = -40; n <= 0; n += 6) H('saveCashSale', { record: { date: day(n), method: rnd() > 0.5 ? 'Cash' : 'Orange Money', buyer: rnd() > 0.6 ? 'Market day' : '', items: [{ productId: prods[0].id, qty: 5 + Math.round(rnd() * 10), price: 15 }, { productId: prods[1].id, qty: 3 + Math.round(rnd() * 6), price: 10 }] } });
+  H('logReminder', { shopId: shops[2].id, level: 1, amount: 900, channel: 'WhatsApp' });
   // expenses
   const ex = [['Seed and seedlings', 'Cabbage', 'Cabbage seedlings 2 trays', 480], ['Fertiliser', 'Cabbage', 'LAN 2 x 50 kg', 760], ['Fertiliser', 'Onions', 'Compound C', 520], ['Sprays and chemicals', 'Tomatoes', 'Fungicide', 340],
     ['Seed and seedlings', 'Spinach', 'Spinach seed', 160], ['Packaging (bags, pockets)', '', 'Onion pockets x 200', 300], ['Diesel and fuel', '', 'Bakkie diesel', 650], ['Wages', '', 'Two farm workers', 3200], ['Water and electricity', '', 'Borehole pump power', 420]];

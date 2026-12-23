@@ -523,6 +523,11 @@ a.bestcard{display:block;text-decoration:none;color:inherit}
 .stops{margin:6px 0 0;padding-left:22px}.stops li{padding:8px 0;border-bottom:1px solid var(--line-2)}.stops li b{display:block}.stops li span{display:block;font-size:13px;color:var(--muted)}.stops li a{font-size:13px}
 .stops li.nospot{color:var(--muted)}
 
+.sharebox{position:fixed;inset:0;background:rgba(10,20,40,.45);display:flex;align-items:flex-end;justify-content:center;z-index:200;padding:16px}
+.sharecard{background:#fff;border-radius:18px;padding:18px;width:100%;max-width:440px;box-shadow:0 10px 30px rgba(0,0,0,.25);margin-bottom:calc(70px + env(safe-area-inset-bottom))}
+.sharecard b{font-size:17px;display:block;word-break:break-word}
+.sharecard .btnrow .btn{flex:1}
+
 </style>
 </head>
 <body>
@@ -1594,6 +1599,32 @@ function confirmDelete(table, id, label, backHash){
     });
   };
 }
+// ---------- share sheet that works on iPhone ----------
+// Safari only opens the share menu straight after a tap. Making a PDF with photos takes a few
+// seconds, so by then Safari refuses. When that happens we show a "ready" box and the next tap
+// opens the share menu straight away.
+async function shareNow(data, label){
+  try { await navigator.share(data); return true; }
+  catch(err){
+    if(err && err.name === 'AbortError') return true;
+    if(!err || err.name !== 'NotAllowedError'){ toast("Couldn't open sharing: " + (err && err.message || err), true); return false; }
+  }
+  return new Promise(resolve => {
+    document.querySelectorAll('.sharebox').forEach(x => x.remove());
+    const box = document.createElement('div'); box.className = 'sharebox';
+    box.innerHTML = `<div class="sharecard"><b>${esc(label || 'Ready to send')}</b>
+      <p class="small muted">Tap Send to choose WhatsApp or another app.</p>
+      <div class="btnrow"><button class="btn wa" data-go>Send</button><button class="btn ghost" data-no>Cancel</button></div></div>`;
+    document.body.appendChild(box);
+    const close = v => { box.remove(); resolve(v); };
+    box.querySelector('[data-no]').onclick = () => close(false);
+    box.addEventListener('click', e => { if(e.target === box) close(false); });
+    box.querySelector('[data-go]').onclick = async () => {
+      try { await navigator.share(data); close(true); }
+      catch(err){ if(err && err.name === 'AbortError') return close(true); toast("Couldn't open sharing: " + (err && err.message || err), true); close(false); }
+    };
+  });
+}
 
 // ---------- farm navigation icons: small coloured drawings (grey until their tab is open) ----------
 const NI = {
@@ -2325,7 +2356,7 @@ async function shareWhatsApp(btn, make){
     if(!b64) return;
     const file = new File([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], m.pdf.filename, { type: 'application/pdf' });
     if(navigator.canShare && navigator.canShare({ files: [file] })){
-      try { await navigator.share({ files: [file], text: m.text, title: m.pdf.filename }); } catch(err){ if(err && err.name !== 'AbortError') toast("Couldn't open sharing: " + err.message, true); }
+      await shareNow({ files: [file], text: m.text, title: m.pdf.filename }, m.pdf.filename + ' is ready');
       return;
     }
     const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = m.pdf.filename; document.body.appendChild(a); a.click(); a.remove();
@@ -2722,7 +2753,7 @@ async function askRating(d){
   await shareText(r.message, r.link);
 }
 async function shareText(text, link){
-  if(navigator.share){ try { await navigator.share({ text }); return; } catch(err){ if(err && err.name === 'AbortError') return; } }
+  if(navigator.share){ if(await shareNow({ text }, 'Message ready')) return; }
   window.open('https://wa.me/?text=' + encodeURIComponent(text), '_blank', 'noopener');
 }
 async function sharePortal(shopId, btn, opts){
